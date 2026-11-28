@@ -1,0 +1,21 @@
+# Sindhi Voice — ML Pipeline Dependencies
+# =========================================
+# Install with:  pip install -r requirements.txt
+# Tested on Python 3.10, 3.11, 3.12
+
+# --- Core ML / API ---
+groq==0.9.0                # Groq Cloud client (Whisper ASR + LLM translation)
+edge-tts==6.1.12           # Microsoft Azure neural TTS (Indian voices, no key needed)
+python-dotenv==1.0.1       # .env file loading
+
+# --- FastAPI integration (examples/fastapi_sample_app.py) ---
+fastapi==0.115.0
+uvicorn[standard]==0.30.6
+python-multipart==0.0.9    # Required for FastAPI File/Form uploads
+
+# --- Testing ---
+pytest==8.3.3
+pytest-asyncio==0.24.0     # Async test support
+
+# --- Type stubs (dev quality-of-life) ---
+types-python-dotenv==1.0.0.20240822

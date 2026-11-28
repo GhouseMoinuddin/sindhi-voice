@@ -1,0 +1,45 @@
+# Sindhi Voice ML — .gitignore
+# ==============================
+
+# --- Secrets (NEVER commit) ---
+.env
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# --- Virtual environment ---
+.venv/
+venv/
+env/
+ENV/
+
+# --- Audio files (use Git LFS or shared drive for large fixtures) ---
+*.mp3
+*.wav
+*.webm
+*.ogg
+*.m4a
+*.flac
+
+# --- Test & benchmark artifacts (re-generated on each run) ---
+# benchmark_results.md is committed as a template but NOT its generated output
+# Uncomment the next line if you want to exclude it entirely:
+# sample_audio/benchmark_results.md
+
+# --- IDE ---
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# --- OS ---
+.DS_Store
+Thumbs.db
