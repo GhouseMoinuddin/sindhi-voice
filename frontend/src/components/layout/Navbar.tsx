@@ -5,6 +5,7 @@ import { BrandLogo, Icon } from "../ui/Icons";
 
 interface NavbarProps {
   activeSection: string;
+  onOpenWorkspace: () => void;
   onSelectSection: (sectionId: string) => void;
   resolvedScheme: ResolvedColorScheme;
   onToggleTheme: () => void;
@@ -12,6 +13,7 @@ interface NavbarProps {
 
 export function Navbar({
   activeSection,
+  onOpenWorkspace,
   onSelectSection,
   resolvedScheme,
   onToggleTheme,
@@ -61,7 +63,15 @@ export function Navbar({
                         : "text-on-surface-variant font-semibold hover:text-on-surface hover:bg-white/55 dark:hover:bg-[#17181A]"
                     }`}
                     href={item.href}
-                    onClick={() => handleNavClick(item.id)}
+                    onClick={(event) => {
+                      if (item.id === "workspace") {
+                        event.preventDefault();
+                        setMobileMenuOpen(false);
+                        onOpenWorkspace();
+                        return;
+                      }
+                      handleNavClick(item.id);
+                    }}
                   >
                     {item.label}
                   </a>
@@ -91,8 +101,11 @@ export function Navbar({
 
           <a
             className="hidden sm:inline-flex items-center justify-center min-h-10 px-5 py-2.5 rounded-full bg-primary-container/95 dark:bg-[#095D54] backdrop-blur-md text-on-primary-container dark:text-[#F5F7F6] text-[14px] font-semibold tracking-[0.015em] no-underline shadow-[0_8px_28px_-6px_rgba(8,127,112,0.34)] dark:shadow-[0_8px_24px_-6px_rgba(53,141,130,0.35)] hover:bg-primary dark:hover:bg-[#358D82] hover:text-on-primary dark:hover:text-[#010009] active:scale-[0.98] transition-all duration-200"
-            href="#workspace"
-            onClick={() => handleNavClick("workspace")}
+            href="#conversation-workspace"
+            onClick={(event) => {
+              event.preventDefault();
+              onOpenWorkspace();
+            }}
           >
             Start Conversation
           </a>
@@ -135,7 +148,15 @@ export function Navbar({
                     : "text-on-surface hover:bg-surface-container/70 dark:hover:bg-[#17181A] hover:text-primary"
                 }`}
                 href={item.href}
-                onClick={() => handleNavClick(item.id)}
+                onClick={(event) => {
+                  if (item.id === "workspace") {
+                    event.preventDefault();
+                    setMobileMenuOpen(false);
+                    onOpenWorkspace();
+                    return;
+                  }
+                  handleNavClick(item.id);
+                }}
               >
                 <span>{item.label}</span>
                 <Icon name="east" size={16} />

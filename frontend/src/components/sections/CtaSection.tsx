@@ -1,6 +1,10 @@
 import { Icon } from "../ui/Icons";
 
-export function CtaSection() {
+interface CtaSectionProps {
+  onOpenWorkspace: () => void;
+}
+
+export function CtaSection({ onOpenWorkspace }: CtaSectionProps) {
   return (
     <section className="w-full px-5 sm:px-6 lg:px-12 py-20 lg:py-28">
       <div className="max-w-5xl mx-auto rounded-3xl bg-gradient-to-br from-[#087f70] via-[#006458] to-[#004e45] dark:from-[#003031] dark:via-[#011B1D] dark:to-[#095D54] dark:border dark:border-[#293234] p-10 lg:p-16 text-center text-white shadow-[0_28px_60px_-18px_rgba(0,100,88,0.35)] dark:shadow-[0_28px_64px_-18px_rgba(53,141,130,0.32)] relative overflow-hidden">
@@ -28,7 +32,11 @@ export function CtaSection() {
           <div className="mt-10 flex flex-wrap items-center justify-center gap-4">
             <a
               className="min-h-12 inline-flex items-center gap-3 px-8 py-3.5 rounded-full bg-white text-[#006458] text-[14px] font-bold no-underline shadow-lg hover:scale-[1.03] active:scale-[0.97] transition-all"
-              href="#workspace"
+              href="#conversation-workspace"
+              onClick={(event) => {
+                event.preventDefault();
+                onOpenWorkspace();
+              }}
             >
               <Icon name="mic" size={20} />
               <span>Start Free Conversation</span>

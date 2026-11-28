@@ -9,7 +9,11 @@ import { Icon } from "../ui/Icons";
 
 const MINI_BAR_HEIGHTS = [12, 20, 28, 16, 24, 12, 28, 20, 8, 24];
 
-export function HeroSection() {
+interface HeroSectionProps {
+  onOpenWorkspace: () => void;
+}
+
+export function HeroSection({ onOpenWorkspace }: HeroSectionProps) {
   const [swapped, setSwapped] = useState(false);
   const [playingHero, setPlayingHero] = useState(false);
   const timerRef = useRef<number | null>(null);
@@ -71,7 +75,11 @@ export function HeroSection() {
         <div className="mt-10 flex flex-wrap items-center justify-center gap-4">
           <a
             className="inline-flex items-center gap-3 min-h-12 px-8 py-3.5 rounded-full bg-primary dark:bg-[#095D54] text-on-primary dark:text-[#F5F7F6] text-[14px] font-semibold tracking-[0.015em] no-underline shadow-xl shadow-primary/20 dark:shadow-[0_14px_30px_-10px_rgba(53,141,130,0.42)] hover:scale-[1.02] dark:hover:bg-[#358D82] dark:hover:text-[#010009] active:scale-[0.98] transition-all"
-            href="#workspace"
+            href="#conversation-workspace"
+            onClick={(event) => {
+              event.preventDefault();
+              onOpenWorkspace();
+            }}
           >
             <Icon name="mic" size={20} />
             <span>Start a Conversation</span>

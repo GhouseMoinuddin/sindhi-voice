@@ -17,7 +17,7 @@ export const NAV_ITEMS: NavItem[] = [
   { id: "how-it-works", label: "How It Works", href: "#how-it-works" },
   { id: "use-cases", label: "Use Cases", href: "#use-cases" },
   { id: "languages", label: "Languages", href: "#languages" },
-  { id: "workspace", label: "Workspace", href: "#workspace" },
+  { id: "workspace", label: "Workspace", href: "#conversation-workspace" },
 ];
 
 export const HERO_SOURCE_SPEAKER: HeroSpeaker = {

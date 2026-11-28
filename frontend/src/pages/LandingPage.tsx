@@ -17,6 +17,7 @@ interface LandingPageProps {
   loading: boolean;
   error: string;
   onRetryLanguages: () => Promise<void>;
+  onOpenWorkspace: () => void;
   resolvedScheme: ResolvedColorScheme;
   onToggleTheme: () => void;
 }
@@ -26,6 +27,7 @@ export function LandingPage({
   loading,
   error,
   onRetryLanguages,
+  onOpenWorkspace,
   resolvedScheme,
   onToggleTheme,
 }: LandingPageProps) {
@@ -72,13 +74,14 @@ export function LandingPage({
 
       <Navbar
         activeSection={activeSection}
+        onOpenWorkspace={onOpenWorkspace}
         onSelectSection={setActiveSection}
         resolvedScheme={resolvedScheme}
         onToggleTheme={onToggleTheme}
       />
 
       <main className="w-full pt-20 relative z-10 flex-1" id="main-content" tabIndex={-1}>
-        <HeroSection />
+        <HeroSection onOpenWorkspace={onOpenWorkspace} />
         <LiveSandboxSection />
         <HowItWorksSection />
         <ScenariosSection />
@@ -89,7 +92,7 @@ export function LandingPage({
           loading={loading}
           onRetry={onRetryLanguages}
         />
-        <CtaSection />
+        <CtaSection onOpenWorkspace={onOpenWorkspace} />
       </main>
 
       <Footer />
