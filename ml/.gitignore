@@ -3,6 +3,8 @@
 
 # --- Secrets (NEVER commit) ---
 .env
+.env.*
+!.env.example
 
 # --- Python ---
 __pycache__/
@@ -21,25 +23,22 @@ venv/
 env/
 ENV/
 
-# --- Audio files (use Git LFS or shared drive for large fixtures) ---
+# --- Audio files & temp fixtures (NEVER commit) ---
 *.mp3
 *.wav
 *.webm
 *.ogg
 *.m4a
 *.flac
+last_reply.mp3
 
 # --- Test & benchmark artifacts (re-generated on each run) ---
-# benchmark_results.md is committed as a template but NOT its generated output
-# Uncomment the next line if you want to exclude it entirely:
-# sample_audio/benchmark_results.md
+# sample_audio/inputs/ and sample_audio/outputs/ audio files are excluded via *.mp3 above
 
-# --- IDE ---
+# --- IDE & OS ---
 .vscode/
 .idea/
 *.swp
 *.swo
-
-# --- OS ---
 .DS_Store
 Thumbs.db
