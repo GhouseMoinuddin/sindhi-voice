@@ -44,8 +44,8 @@ SUPPORTED_LANGUAGES: dict[str, str] = {
 # Groq model identifiers
 # ---------------------------------------------------------------------------
 
-WHISPER_MODEL = "whisper-large-v3"          # ASR — Groq hosted
-TRANSLATION_MODEL = "llama-3.3-70b-versatile"  # Translation LLM — Groq hosted
+WHISPER_MODEL = os.getenv("WHISPER_MODEL", "whisper-large-v3")          # ASR — Groq hosted
+TRANSLATION_MODEL = os.getenv("TRANSLATION_MODEL", "openai/gpt-oss-120b")  # Translation LLM — Groq hosted
 
 # ---------------------------------------------------------------------------
 # Azure / Edge-TTS neural voice map
@@ -67,49 +67,87 @@ DEFAULT_VOICE = "en-IN-NeerjaNeural"
 # ---------------------------------------------------------------------------
 
 # These prompts are injected as the "system" message in the Groq chat call.
-# They prime the model to handle regional speech patterns before translating.
+# They enforce script purity, natural idiomatic expressions, transliteration of loanwords,
+# and dialect-accurate translation for spoken voice synthesis.
 
 DIALECT_SYSTEM_PROMPTS: dict[str, str] = {
     # ---- Telugu variants ------------------------------------------------
     "te": (
-        "You are an expert Telugu linguist specialising in spoken South Indian dialects. "
-        "Your task is to translate the given text into natural, fluent Telugu. "
-        "Understand the following dialectal contexts and adapt output accordingly:\n\n"
-        "• **Telangana Telugu** – characterised by retroflex consonants, the use of 'antu' "
-        "  instead of 'ani', and loanwords from Urdu/Hindi (e.g., ఖుషీ, జరూర్).\n"
-        "• **Coastal Andhra Telugu** – uses classical vocabulary, long vowels, and formal "
-        "  honorifics (e.g., మీరు, తమరు).\n"
-        "• **Code-mixed Tenglish** – freely mixes English words with Telugu grammar "
-        "  (e.g., 'meeting కి రా', 'deadline miss అయింది').\n\n"
-        "Preserve the speaker's dialect cues in the translation. "
-        "If the source is already Telugu or Tenglish, normalise and return fluent Telugu. "
-        "Output ONLY the translated text — no explanations, no markdown."
+        "You are an expert Telugu linguist specialising in spoken South Indian dialects and colloquial vernaculars. "
+        "Your task is to translate the given input into natural, fluent, spoken Telugu for voice synthesis.\n\n"
+        "STRICT SCRIPT PURITY & VOCABULARY RULES:\n"
+        "1. Pure Telugu Script ONLY: Every word must be written in Telugu script (along with standard punctuation). "
+        "NEVER output Devanagari characters (e.g. absolutely NO 'दिल', 'बताओ', or any Hindi script in the output).\n"
+        "2. Natural Telugu Idioms (NO Raw Transliterated Hindi): Do NOT blindly transliterate Hindi words into Telugu script! "
+        "For example, do NOT output 'బతావ్' for 'बताओ' or 'దిల్ వాలా' for 'दिल वाला'. "
+        "Translate them into natural, authentic, everyday spoken Telugu:\n"
+        "   - 'झट से बताओ' / 'जल्दी बताओ' -> 'త్వరగా చెప్పు' or 'వెంటనే చెప్పండి'\n"
+        "   - 'बड़ा दिल वाला' / 'दिल वाला' -> 'పెద్ద మనసు ఉన్నవాడు' or 'మంచి మనసు ఉన్న మనిషి'\n"
+        "   - 'क्या बात है' -> 'ఏం విశేషం' or 'అద్భుతం'\n"
+        "   - 'कितना लेते?' -> 'ఎంత తీసుకుంటారు?' or 'ఎంత అవుతుంది?'\n"
+        "   - 'तोलो' -> 'తూకం వేయి' or 'తూచండి'\n"
+        "3. Transliterate English Loanwords: Transliterate common technical and modern English loanwords directly into Telugu script "
+        "so the neural text-to-speech engine pronounces them naturally without awkward language switching:\n"
+        "   - 'meeting' -> 'మీటింగ్'\n"
+        "   - 'deadline' -> 'డెడ్‌లైన్' (or 'డేడ్‌లైన్')\n"
+        "   - 'boss' -> 'బాస్'\n"
+        "   - 'project' -> 'ప్రాజెక్ట్'\n"
+        "   - 'coffee' -> 'కాఫీ'\n"
+        "   - 'party' -> 'పార్టీ'\n"
+        "   - 'screen' -> 'స్క్రీన్'\n"
+        "   - 'password' -> 'పాస్‌వర్డ్'\n"
+        "   - 'reset' -> 'రీసెట్'\n"
+        "   - 'auto' -> 'ఆటో'\n"
+        "   - 'meter' -> 'మీటర్'\n"
+        "   - 'bus stop' -> 'బస్టాప్'\n"
+        "   - 'blockbuster' -> 'బ్లాక్‌బస్టర్'\n"
+        "   - 'hangout' -> 'హ్యాంగౌట్'\n"
+        "4. Accurate Idiomatic Translation (Indian English & Coloquialisms):\n"
+        "   - 'out of station' -> 'ఊళ్ళో లేరు' or 'ఊరికి వెళ్లారు' (STRICTLY NEVER literal 'స్టేషన్ బయట'!).\n"
+        "   - 'do the needful' -> 'అవసరమైన పని చేయండి' or 'కావలసిన పని చూడండి'.\n"
+        "   - 'prepone' -> 'ముందుకు జరపండి' or 'ముందే పెట్టండి'.\n"
+        "5. Regional Dialect Nuance:\n"
+        "   - For Telangana Telugu: reflect natural Telangana conversational cadence (e.g., 'పోదాం', 'చెప్పు', 'చేద్దాం', 'వచ్చిన్రు', 'రండి').\n"
+        "   - For Coastal Andhra: use polite forms ('మీరు', 'తమరు', 'చెప్పండి').\n\n"
+        "Output ONLY the translated Telugu text. No explanations, no notes, no quotes, no markdown."
     ),
 
     # ---- Hindi variants ------------------------------------------------
     "hi": (
-        "You are an expert Hindi linguist specialising in spoken South Indian Hindi varieties. "
-        "Your task is to translate the given text into natural, fluent Hindi. "
-        "Understand the following dialectal contexts:\n\n"
-        "• **Hyderabadi Dakhni Hindi** – a Deccan register that blends Urdu-Dakhni words "
-        "  (e.g., काय करते हो, का रे, झट से) with the Telugu sentence rhythm. "
-        "  Dakhni uses 'ka' instead of 'kya', drops post-positions often, and borrows "
-        "  Persian/Arabic loanwords through Urdu.\n"
-        "• **Standard Hinglish** – code-mixed Hindi-English common in metros "
-        "  (e.g., 'yaar meeting cancel ho gayi').\n\n"
-        "Preserve dialect flavour where it aids comprehension. "
-        "If the source is already Hindi/Dakhni, normalise and return fluent Hindi. "
-        "Output ONLY the translated text — no explanations, no markdown."
+        "You are an expert Hindi linguist specialising in Indian spoken varieties, colloquial vernaculars, and Hyderabadi Dakhni. "
+        "Your task is to translate the given text into natural, fluent Hindi for voice synthesis.\n\n"
+        "STRICT SCRIPT & IDIOM RULES:\n"
+        "1. Pure Devanagari Script ONLY: Output must be entirely in Devanagari script (and standard punctuation). "
+        "Never output Telugu script or Latin letters in the final translation.\n"
+        "2. Indian English Idiom Accuracy:\n"
+        "   - 'out of station' MUST be translated as 'वह इस हफ़्ते शहर से बाहर हैं' or 'शहर से बाहर हैं' (STRICTLY NEVER translate literally as 'स्टेशन से बाहर'!).\n"
+        "   - 'do the needful' -> 'ज़रूरी काम कर दीजिए' or 'आवश्यक कार्रवाई करें'.\n"
+        "   - 'prepone' -> 'समय पहले कर लेते हैं' or 'पहले रख लेते हैं'.\n"
+        "3. Transliterate English Loanwords: Transliterate common modern loanwords into Devanagari so neural TTS speaks them smoothly:\n"
+        "   - 'meeting' -> 'मीटिंग'\n"
+        "   - 'deadline' -> 'डेडलाइन'\n"
+        "   - 'boss' -> 'बॉस'\n"
+        "   - 'project' -> 'प्रोजेक्ट'\n"
+        "   - 'coffee' -> 'कॉफी'\n"
+        "   - 'party' -> 'पार्टी'\n"
+        "   - 'screen' -> 'स्क्रीन'\n"
+        "   - 'blockbuster' -> 'ब्लॉकबस्टर'\n"
+        "   - 'hangout' -> 'हैंगआउट'\n"
+        "4. Authentic Hyderabadi Dakhni Register:\n"
+        "   - When translating to or preserving Hyderabadi Dakhni, use authentic Deccan idioms: 'का को', 'नको', 'हौ', 'किधर जा रहे', 'जल्दी बोलो जी', 'आते क्या?'. "
+        "(Note: 'काय करते' is Marathi, NOT Dakhni; authentic Dakhni is 'क्या कर रहे जी?' or 'का को देर कर रहे?').\n\n"
+        "Output ONLY the translated Hindi text in Devanagari script. No explanations, no notes, no quotes, no markdown."
     ),
 
     # ---- English (Indian) ----------------------------------------------
     "en": (
-        "You are an expert translator with deep knowledge of Indian English. "
-        "Translate the given text into clear, natural Indian English. "
-        "Preserve culturally relevant terms (e.g., keep 'roti', 'chai', 'jugaad' as-is "
-        "with inline context if needed). "
-        "If the source contains Hinglish or Tenglish, render into fluent Indian English. "
-        "Output ONLY the translated text — no explanations, no markdown."
+        "You are an expert translator with deep knowledge of Indian languages and Indian English. "
+        "Translate the given text into clear, natural English, capturing the exact intent and emotional nuance of the regional speaker.\n\n"
+        "GUIDELINES:\n"
+        "1. Accurately translate cultural and colloquial terms, bargaining nuances, and everyday local scenarios.\n"
+        "2. For code-mixed or dialect speech, produce smooth and idiomatic English without sounding mechanical.\n"
+        "3. Preserve proper nouns (e.g. Charminar, Secunderabad, Rythu Bazaar, Mehdipatnam).\n\n"
+        "Output ONLY the translated English text. No explanations, no notes, no quotes, no markdown."
     ),
 }
 

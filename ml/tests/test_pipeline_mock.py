@@ -92,7 +92,7 @@ FAKE_AUDIO = b"\x00" * 1024  # 1 KB silent audio placeholder
 class TestConfig:
     def test_get_groq_api_key_raises_when_unset(self, monkeypatch):
         """get_groq_api_key() must raise EnvironmentError if key is absent."""
-        monkeypatch.delenv("GROQ_API_KEY", raising=False)
+        monkeypatch.setenv("GROQ_API_KEY", "")
         from src.config import get_groq_api_key
         with pytest.raises(EnvironmentError, match="GROQ_API_KEY"):
             get_groq_api_key()

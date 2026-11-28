@@ -3,26 +3,29 @@ translator.py — Stage 2: Dialect-Aware Translation
 ====================================================
 translate_text(text, source_lang, target_lang) -> dict
 
-Uses a Groq-hosted LLM (Llama 3.3 70B) with carefully crafted dialect
+Uses a Groq-hosted LLM (Llama 3.3 70B / GPT-OSS 120B) with carefully crafted dialect
 system prompts to translate between Telugu, Hindi, and English while
-preserving regional speech patterns:
+preserving regional speech patterns and enforcing strict script purity:
 
-  • Telangana Telugu  — retroflex sounds, Urdu loanwords, 'antu' endings
-  • Coastal Andhra    — classical vocabulary, long vowels, formal honorifics
-  • Hyderabadi Dakhni Hindi — Deccan register, 'ka' instead of 'kya', Telugu rhythm
-  • Tenglish / Hinglish code-mix — natural mixed-language output
+  • Pure Script Rule: Telugu output must NEVER contain Devanagari characters or raw
+    Hindi transliterated into Telugu script. Hindi output must be pure Devanagari.
+  • Transliterated Loanwords: Common English words (meeting, deadline, screen, etc.)
+    are transliterated into target script for smooth edge-tts pronunciation.
+  • Idiom Normalization: Indian idioms like 'out of station' are translated conceptually
+    ('शहर से बाहर हैं' / 'ఊళ్ళో లేరు', never literal 'station').
+  • Authentic Regional Registers: Real Hyderabadi Dakhni and Telangana/Andhra Telugu.
 
 Design decisions
 ----------------
 * Same Groq client used for ASR and translation → single API key, low latency.
-* System prompt (from config.DIALECT_SYSTEM_PROMPTS) handles dialect context;
-  user message carries the source text.
-* temperature=0.3 balances translation naturalness vs. determinism.
-* max_tokens=1024 is sufficient for conversational utterances.
+* System prompt (from config.DIALECT_SYSTEM_PROMPTS) handles dialect context.
+* Critical script purity instructions are reinforced in both system and user prompts.
+* Post-processing cleans unwanted markdown or quotation wrappers.
 """
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Optional
 
@@ -36,6 +39,34 @@ from .config import (
 )
 
 
+def _clean_translated_output(text: str) -> str:
+    """Strip unnecessary markdown wrappers, surrounding quotes, and prefixes."""
+    t = text.strip()
+    # Strip markdown code fence if returned
+    if t.startswith("```") and t.endswith("```"):
+        lines = t.splitlines()
+        if len(lines) >= 2:
+            t = "\n".join(lines[1:-1]).strip()
+        else:
+            t = t.strip("`").strip()
+
+    # Strip surrounding quotes
+    if (t.startswith('"') and t.endswith('"')) or (t.startswith("'") and t.endswith("'")):
+        t = t[1:-1].strip()
+
+    # Strip conversational prefixes
+    for prefix in ("translation:", "translated text:", "output:"):
+        if t.lower().startswith(prefix):
+            t = t[len(prefix):].strip()
+            break
+
+    # Strip surrounding asterisks (bold/italic)
+    if (t.startswith("**") and t.endswith("**")) or (t.startswith("*") and t.endswith("*")):
+        t = t.strip("*").strip()
+
+    return t
+
+
 def translate_text(
     text: str,
     source_lang: str,
@@ -44,7 +75,7 @@ def translate_text(
 ) -> dict:
     """
     Translate ``text`` from ``source_lang`` to ``target_lang`` with
-    dialect and idiom awareness.
+    dialect and idiom awareness and strict script purity.
 
     Parameters
     ----------
@@ -97,7 +128,7 @@ def translate_text(
     if is_passthrough:
         user_msg = (
             f"The following text is in {source_label}. "
-            f"Normalise dialectal/colloquial forms and return fluent {target_label}:\n\n"
+            f"Normalise dialectal/colloquial forms and return fluent, spoken {target_label}:\n\n"
             f"{text.strip()}"
         )
     else:
@@ -108,6 +139,30 @@ def translate_text(
 
     if dialect_hint:
         user_msg += f"\n\n[Dialect context: {dialect_hint}]"
+
+    # Specific script reinforcement for target languages
+    if target_lang == "te":
+        user_msg += (
+            "\n\n[CRITICAL SCRIPT PURITY REQUIREMENT]:\n"
+            "- Output MUST be 100% in pure Telugu script. NEVER output Devanagari characters (like दिल, बताओ).\n"
+            "- Do NOT transliterate raw Hindi into Telugu script (e.g., do not output బతావ్, use త్వరగా చెప్పు; do not output దిల్ వాలా, use మంచి మనసు ఉన్నవాడు).\n"
+            "- Transliterate common English loanwords into Telugu script (e.g. meeting -> మీటింగ్, deadline -> డెడ్‌లైన్, screen -> స్క్రీన్).\n"
+            "- Output ONLY the final Telugu sentence."
+        )
+    elif target_lang == "hi":
+        user_msg += (
+            "\n\n[CRITICAL SCRIPT & IDIOM REQUIREMENT]:\n"
+            "- Output MUST be in pure Devanagari script.\n"
+            "- Accurately translate idioms (e.g., 'out of station' -> 'वह इस हफ़्ते शहर से बाहर हैं' or 'शहर से बाहर हैं', NEVER 'स्टेशन से बाहर').\n"
+            "- Transliterate common English loanwords into Devanagari (e.g. meeting -> मीटिंग, deadline -> डेडलाइन).\n"
+            "- Output ONLY the final Hindi sentence."
+        )
+    elif target_lang == "en":
+        user_msg += (
+            "\n\n[CRITICAL REQUIREMENT]:\n"
+            "- Output natural, idiomatic English capturing the exact meaning and tone of the original speaker.\n"
+            "- Output ONLY the final English sentence."
+        )
 
     # --- Call Groq -------------------------------------------------------
     client = Groq(api_key=get_groq_api_key())
@@ -120,15 +175,16 @@ def translate_text(
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_msg},
             ],
-            temperature=0.3,
+            temperature=0.2,
             max_tokens=1024,
             top_p=0.9,
         )
         duration_ms = int((time.perf_counter() - t0) * 1000)
-        translated = response.choices[0].message.content.strip()
+        raw_translated = response.choices[0].message.content.strip()
+        cleaned = _clean_translated_output(raw_translated)
 
         return {
-            "translated_text": translated,
+            "translated_text": cleaned,
             "source_lang": source_lang,
             "target_lang": target_lang,
             "duration_ms": duration_ms,
