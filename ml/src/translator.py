@@ -143,25 +143,34 @@ def translate_text(
     # Specific script reinforcement for target languages
     if target_lang == "te":
         user_msg += (
-            "\n\n[CRITICAL SCRIPT PURITY REQUIREMENT]:\n"
+            "\n\n[CRITICAL SCRIPT & TRANSLATION REQUIREMENTS]:\n"
             "- Output MUST be 100% in pure Telugu script. NEVER output Devanagari characters (like दिल, बताओ).\n"
+            "- Casual Vocative Mapping: In Hyderabadi Dakhni, 'मियां' / 'miya' is just a casual everyday address word ('bro' / 'bhayya'). "
+            "Do NOT make it formal or respectful, and do NOT leave/transliterate it as 'మియా'; simply translate it as 'భయ్యా' or 'అన్నా'.\n"
             "- Do NOT transliterate raw Hindi into Telugu script (e.g., do not output బతావ్, use త్వరగా చెప్పు; do not output దిల్ వాలా, use మంచి మనసు ఉన్నవాడు).\n"
             "- Transliterate common English loanwords into Telugu script (e.g. meeting -> మీటింగ్, deadline -> డెడ్‌లైన్, screen -> స్క్రీన్).\n"
-            "- Output ONLY the final Telugu sentence."
+            "- COMPLETE TRANSLATION (NO TRUNCATION): Translate the entire spoken utterance across ALL sentences and clauses completely. "
+            "Never stop after one short sentence, omit subordinate clauses, or truncate long inputs.\n"
+            "- Output ONLY the final translated Telugu text."
         )
     elif target_lang == "hi":
         user_msg += (
-            "\n\n[CRITICAL SCRIPT & IDIOM REQUIREMENT]:\n"
+            "\n\n[CRITICAL SCRIPT & TRANSLATION REQUIREMENTS]:\n"
             "- Output MUST be in pure Devanagari script.\n"
+            "- Casual Vocative Mapping: Translate Telugu 'భయ్యా', 'అన్నా', and friendly/informal particle 'రా' naturally as 'भाई' or 'यार' "
+            "(e.g., 'పోదాం రా' -> 'चलो यार', 'అన్నా విను' -> 'भाई सुनो').\n"
             "- Accurately translate idioms (e.g., 'out of station' -> 'वह इस हफ़्ते शहर से बाहर हैं' or 'शहर से बाहर हैं', NEVER 'स्टेशन से बाहर').\n"
             "- Transliterate common English loanwords into Devanagari (e.g. meeting -> मीटिंग, deadline -> डेडलाइन).\n"
-            "- Output ONLY the final Hindi sentence."
+            "- COMPLETE TRANSLATION (NO TRUNCATION): Translate the entire spoken utterance across ALL sentences and clauses completely. "
+            "Never stop after one short sentence, omit subordinate clauses, or truncate long inputs.\n"
+            "- Output ONLY the final translated Hindi text."
         )
     elif target_lang == "en":
         user_msg += (
-            "\n\n[CRITICAL REQUIREMENT]:\n"
+            "\n\n[CRITICAL REQUIREMENTS]:\n"
             "- Output natural, idiomatic English capturing the exact meaning and tone of the original speaker.\n"
-            "- Output ONLY the final English sentence."
+            "- COMPLETE TRANSLATION (NO TRUNCATION): Translate the entire spoken utterance across ALL sentences and clauses completely without truncation.\n"
+            "- Output ONLY the final translated English text."
         )
 
     # --- Call Groq -------------------------------------------------------
@@ -176,11 +185,12 @@ def translate_text(
                 {"role": "user", "content": user_msg},
             ],
             temperature=0.2,
-            max_tokens=1024,
+            max_tokens=2048,
             top_p=0.9,
         )
         duration_ms = int((time.perf_counter() - t0) * 1000)
-        raw_translated = response.choices[0].message.content.strip()
+        msg = response.choices[0].message
+        raw_translated = (getattr(msg, "content", None) or "").strip()
         cleaned = _clean_translated_output(raw_translated)
 
         return {
