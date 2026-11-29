@@ -1,15 +1,33 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { BrandLogo, Icon } from "../components/ui/Icons";
 import {
   findScheduledLanguage,
   SCHEDULED_LANGUAGES,
   type ScheduledLanguage,
 } from "../data/scheduledLanguages";
+import {
+  getVoiceCapabilities,
+  getVoiceServiceError,
+  translateVoiceTurn,
+  type VoiceCapabilities,
+} from "../services/voiceService";
+import { VoiceSocket, type SocketConfig } from "../services/voiceSocket";
+import { createLogger, logMicrophone } from "../utils/logger";
 import type { ResolvedColorScheme } from "../types/landing";
+import {
+  loadProfiles,
+  saveProfiles,
+  type ProfileMap,
+  type RegionalProfile,
+  type SpeakingStyle,
+  selectProfileDialect,
+  changeProfileLanguage,
+  buildDialectContext,
+} from "../data/regionalProfiles";
+import { dialectOptionsFor } from "../data/regionalProfiles";
 
-type SpeakerId = "a" | "b";
-type MicrophoneStatus = "idle" | "recording" | "processing" | "completed" | "error";
-type ProcessingStage = "recognizing" | "translating";
+type MicrophoneStatus = "idle" | "requesting" | "recording" | "processing" | "playing" | "error";
+type AudioPlaybackState = "idle" | "playing" | "paused";
 
 interface ConversationWorkspaceProps {
   onExitWorkspace: () => void;
@@ -17,163 +35,944 @@ interface ConversationWorkspaceProps {
   resolvedScheme: ResolvedColorScheme;
 }
 
-interface SpeakerState {
-  elapsedSeconds: number;
-  processingStage: ProcessingStage;
-  status: MicrophoneStatus;
-}
-
-interface TranscriptEntry {
+interface ConversationTurn {
   id: string;
-  originalLanguage: ScheduledLanguage;
-  originalText: string;
-  speaker: SpeakerId;
   timestamp: string;
-  translatedLanguage: ScheduledLanguage;
+  latencyMs: number;
+  isSimulated: boolean;
+  modeMessage: string;
+  detectedLanguage: "te" | "hi";
+  sourceLanguage: ScheduledLanguage;
+  sourceText: string;
+  targetLanguage: ScheduledLanguage;
   translatedText: string;
+  audioBase64: string;
+  audioPlaybackState: AudioPlaybackState;
+  audioDuration: number;
+  audioProgress: number;
+  status: "pending" | "completed" | "error";
+  errorMessage?: string;
+  sourceDialect: string;
+  speakingStyle: SpeakingStyle;
+  regionalSlang: boolean;
 }
 
-const INITIAL_SPEAKER_STATES: Record<SpeakerId, SpeakerState> = {
-  a: { elapsedSeconds: 0, processingStage: "recognizing", status: "idle" },
-  b: { elapsedSeconds: 0, processingStage: "recognizing", status: "idle" },
-};
+const INITIAL_MICROPHONE_STATE: MicrophoneStatus = "idle";
 
-const WAVEFORM_HEIGHTS = [15, 27, 38, 19, 46, 26, 34, 17, 29, 42, 22, 32, 14, 37, 25, 44, 18, 31, 13, 35, 22];
+function formatTurnTime() {
+  return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date());
+}
+
+function formatAudioTime(seconds: number) {
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
+function getRecordingMimeType() {
+  if (typeof MediaRecorder === "undefined") return undefined;
+  return ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"].find((mimeType) =>
+    MediaRecorder.isTypeSupported(mimeType)
+  );
+}
+
+async function checkMicrophonePermission(): Promise<
+  { allowed: true } | { allowed: false; error: string }
+> {
+  const logger = createLogger("MICROPHONE");
+  if (typeof navigator === "undefined" || !navigator.permissions) {
+    logMicrophone(logger, "PERMISSION_GRANTED", { reason: "no_permissions_api" });
+    return { allowed: true };
+  }
+
+  try {
+    logMicrophone(logger, "PERMISSION_REQUEST", {});
+    const permission = await navigator.permissions.query({ name: "microphone" });
+    if (permission.state === "denied") {
+      logMicrophone(logger, "PERMISSION_DENIED", { state: permission.state });
+      return {
+        allowed: false,
+        error:
+          "Microphone access was denied. Please allow microphone access in your browser settings and try again.",
+      };
+    }
+    logMicrophone(logger, "PERMISSION_GRANTED", { state: permission.state });
+    return { allowed: true };
+  } catch {
+    logMicrophone(logger, "PERMISSION_GRANTED", { reason: "query_failed_assume_granted" });
+    return { allowed: true };
+  }
+}
+
+function getUserMediaWithTimeout(
+  constraints: MediaStreamConstraints,
+  timeoutMs: number,
+): Promise<MediaStream> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error("Microphone access timed out. Please try again."));
+    }, timeoutMs);
+
+    navigator.mediaDevices
+      .getUserMedia(constraints)
+      .then((stream) => {
+        clearTimeout(timer);
+        resolve(stream);
+      })
+      .catch((error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
+  });
+}
+
+function statusCopy(state: MicrophoneStatus, elapsedSeconds: number) {
+  if (state === "recording") return `Recording · ${formatElapsedTime(elapsedSeconds)}`;
+  if (state === "requesting") return "Allow microphone access";
+  if (state === "processing") return "Processing voice turn…";
+  if (state === "playing") return "Playing translation…";
+  if (state === "error") return "Voice turn needs attention";
+  return "Tap to speak";
+}
 
 function formatElapsedTime(seconds: number) {
   return `00:${seconds.toString().padStart(2, "0")}`;
 }
 
-function statusCopy(state: SpeakerState) {
-  if (state.status === "recording") return `Recording · ${formatElapsedTime(state.elapsedSeconds)}`;
-  if (state.status === "processing") return state.processingStage === "recognizing" ? "Recognizing speech…" : "Translating…";
-  if (state.status === "completed") return "Voice turn ready for speech service";
-  if (state.status === "error") return "We could not capture that turn";
-  return "Ready to speak";
-}
-
-/**
- * UI-only conversation workspace. Voice capture, location context, speech
- * recognition, translation, and playback are deliberately left for the
- * backend integration layer.
- */
+/** Single-microphone conversation workspace with automatic language detection. */
 export function ConversationWorkspace({
   onExitWorkspace,
   onToggleTheme,
   resolvedScheme,
 }: ConversationWorkspaceProps) {
-  const [speakerALanguageCode, setSpeakerALanguageCode] = useState("te");
-  const [speakerBLanguageCode, setSpeakerBLanguageCode] = useState("hi");
-  const [speakerStates, setSpeakerStates] = useState<Record<SpeakerId, SpeakerState>>(INITIAL_SPEAKER_STATES);
-  const [activeSpeaker, setActiveSpeaker] = useState<SpeakerId | null>(null);
-  const [transcriptEntries, setTranscriptEntries] = useState<TranscriptEntry[]>([]);
-  const pendingTimers = useRef<number[]>([]);
+  const [profiles, setProfiles] = useState<ProfileMap>(() => loadProfiles());
+  const [microphoneState, setMicrophoneState] = useState<MicrophoneStatus>(INITIAL_MICROPHONE_STATE);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [conversationTurns, setConversationTurns] = useState<ConversationTurn[]>([]);
+  const [voiceCapabilities, setVoiceCapabilities] = useState<VoiceCapabilities | null>(null);
+  const [capabilityError, setCapabilityError] = useState("");
+  const [playbackError, setPlaybackError] = useState("");
+  const [showLanguageSettings, setShowLanguageSettings] = useState(false);
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [detectedLanguage, setDetectedLanguage] = useState<"te" | "hi" | null>(null);
+  const [manualLanguageOverride, setManualLanguageOverride] = useState<"te" | "hi" | null>(null);
+  
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const requestControllerRef = useRef<AbortController | null>(null);
+  const discardRecordingRef = useRef(false);
+  const disposedRef = useRef(false);
+  const recordingSessionIdRef = useRef<number>(0);
+  const voiceSocketRef = useRef<VoiceSocket | null>(null);
+  const [socketConnected, setSocketConnected] = useState(false);
+  const [shouldConnect, setShouldConnect] = useState(false);
+  const [pendingTurn, setPendingTurn] = useState<{
+    sourceLanguage: ScheduledLanguage;
+    targetLanguage: ScheduledLanguage;
+    transcript: string;
+    translation: string;
+    audioBase64: string;
+    isSimulated: boolean;
+    modeMessage: string;
+    latencyMs: number;
+    turnId: string;
+    sourceDialect: string;
+    speakingStyle: SpeakingStyle;
+    regionalSlang: boolean;
+  } | null>(null);
+  const wsUnmountingRef = useRef(false);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const currentlyPlayingTurnId = useRef<string | null>(null);
+  const audioProgressIntervalRef = useRef<number | null>(null);
+  const recordingTimerRef = useRef<number | null>(null);
 
-  const speakerALanguage = findScheduledLanguage(speakerALanguageCode);
-  const speakerBLanguage = findScheduledLanguage(speakerBLanguageCode);
-  const processingSpeaker = (Object.entries(speakerStates) as Array<[SpeakerId, SpeakerState]>).find(
-    ([, state]) => state.status === "processing"
-  )?.[0] ?? null;
-  const conversationBusy = activeSpeaker !== null || processingSpeaker !== null;
-  const status = getConversationStatus(activeSpeaker, processingSpeaker, speakerStates);
+  const speakerALanguage = findScheduledLanguage(profiles.a.languageCode);
+  const speakerBLanguage = findScheduledLanguage(profiles.b.languageCode);
+  const isCurrentPairSupported = Boolean(
+    voiceCapabilities?.ready && voiceCapabilities.supported_pairs.some((pair) => (
+      (pair.source_lang === speakerALanguage.code && pair.target_lang === speakerBLanguage.code) ||
+      (pair.source_lang === speakerBLanguage.code && pair.target_lang === speakerALanguage.code)
+    ))
+  );
+  const isProcessing = microphoneState === "processing" || microphoneState === "playing";
+  const isRecording = microphoneState === "recording";
+  const canRecord = !isProcessing && microphoneState !== "requesting";
+
+  const sourceLanguage = detectedLanguage === "te" ? speakerALanguage : 
+    detectedLanguage === "hi" ? speakerBLanguage : speakerALanguage;
+  const targetLanguage = detectedLanguage === "te" ? speakerBLanguage : 
+    detectedLanguage === "hi" ? speakerALanguage : speakerBLanguage;
+  const sourceProfile = detectedLanguage === "te" ? profiles.a : 
+    detectedLanguage === "hi" ? profiles.b : profiles.a;
 
   useEffect(() => {
-    if (activeSpeaker === null) return;
-
-    const timer = window.setInterval(() => {
-      setSpeakerStates((current) => {
-        const activeState = current[activeSpeaker];
-        if (activeState.status !== "recording") return current;
-
-        return {
-          ...current,
-          [activeSpeaker]: { ...activeState, elapsedSeconds: activeState.elapsedSeconds + 1 },
-        };
+    const controller = new AbortController();
+    void getVoiceCapabilities(controller.signal)
+      .then((capabilities) => {
+        if (!controller.signal.aborted) {
+          setVoiceCapabilities(capabilities);
+          setCapabilityError(capabilities.ready ? "" : capabilities.configuration_error || "The local voice service is not configured yet.");
+        }
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) setCapabilityError(getVoiceServiceError(error));
       });
-    }, 1000);
-
-    return () => window.clearInterval(timer);
-  }, [activeSpeaker]);
-
-  useEffect(() => {
-    return () => pendingTimers.current.forEach((timer) => window.clearTimeout(timer));
+    return () => controller.abort();
   }, []);
 
-  const clearPendingTimers = () => {
-    pendingTimers.current.forEach((timer) => window.clearTimeout(timer));
-    pendingTimers.current = [];
-  };
+  useEffect(() => {
+    saveProfiles(profiles);
+  }, [profiles]);
 
-  const resetConversationUi = () => {
-    clearPendingTimers();
-    setActiveSpeaker(null);
-    setSpeakerStates(INITIAL_SPEAKER_STATES);
-    setTranscriptEntries([]);
-  };
-
-  const updateLanguage = (speaker: SpeakerId, languageCode: string) => {
-    if (speaker === "a") setSpeakerALanguageCode(languageCode);
-    else setSpeakerBLanguageCode(languageCode);
-    resetConversationUi();
-  };
-
-  const swapLanguages = () => {
-    setSpeakerALanguageCode(speakerBLanguageCode);
-    setSpeakerBLanguageCode(speakerALanguageCode);
-    resetConversationUi();
-  };
-
-  const finishTurn = (speaker: SpeakerId) => {
-    setActiveSpeaker(null);
-    setSpeakerStates((current) => ({
-      ...current,
-      [speaker]: { ...current[speaker], processingStage: "recognizing", status: "processing" },
-    }));
-
-    const translatingTimer = window.setTimeout(() => {
-      setSpeakerStates((current) => ({
-        ...current,
-        [speaker]: { ...current[speaker], processingStage: "translating", status: "processing" },
-      }));
-    }, 800);
-
-    const completedTimer = window.setTimeout(() => {
-      setSpeakerStates((current) => ({
-        ...current,
-        [speaker]: { ...current[speaker], status: "completed" },
-      }));
-    }, 1600);
-
-    pendingTimers.current.push(translatingTimer, completedTimer);
-  };
-
-  const handleMicrophone = (speaker: SpeakerId) => {
-    if (speakerStates[speaker].status === "recording") {
-      finishTurn(speaker);
+  useEffect(() => {
+    if (!shouldConnect) {
       return;
     }
 
-    if (conversationBusy) return;
+    const socket = new VoiceSocket({
+      onOpen: () => {
+        setSocketConnected(true);
+      },
+      onChunkAck: () => {},
+      onTranscription: (result) => {
+        setPendingTurn((current) =>
+          current ? { ...current, transcript: result.transcript } : current
+        );
+        const detected = result.language as "te" | "hi" | string;
+        if ((detected === "te" || detected === "hi") && !manualLanguageOverride) {
+          setDetectedLanguage(detected);
+        }
+      },
+      onTranslation: (result) => {
+        setPendingTurn((current) =>
+          current ? { ...current, translation: result.translatedText } : current
+        );
+      },
+      onAudio: (result) => {
+        if (!pendingTurn) return;
+        const turnId = pendingTurn.turnId;
+        
+        setConversationTurns((current) => {
+          const existingIndex = current.findIndex((t) => t.id === turnId);
+          if (existingIndex >= 0) {
+            const updated = [...current];
+            updated[existingIndex] = {
+              ...updated[existingIndex],
+              audioBase64: result.audioBase64,
+              audioPlaybackState: "idle",
+              audioDuration: 0,
+              audioProgress: 0,
+              status: "completed",
+              translatedText: pendingTurn.translation,
+              isSimulated: false,
+              modeMessage: "Real pipeline response.",
+            };
+            return updated;
+          }
+          return current;
+        });
+        
+        setMicrophoneState("playing");
+        setPendingTurn(null);
+        
+        if (result.audioBase64) {
+          void playAndTrackAudio(result.audioBase64, turnId).catch(() => {
+            setPlaybackError(
+              "Translation is ready. Use the play button if automatic audio is blocked by your browser."
+            );
+          });
+        }
+      },
+      onSimulated: (result) => {
+        if (!pendingTurn) return;
+        const turnId = pendingTurn.turnId;
+        
+        setConversationTurns((current) => {
+          const existingIndex = current.findIndex((t) => t.id === turnId);
+          if (existingIndex >= 0) {
+            const updated = [...current];
+            updated[existingIndex] = {
+              ...updated[existingIndex],
+              audioBase64: result.audioBase64,
+              audioPlaybackState: "idle",
+              audioDuration: 0,
+              audioProgress: 0,
+              status: "completed",
+              translatedText: result.translatedText,
+              isSimulated: true,
+              modeMessage: result.message,
+            };
+            return updated;
+          }
+          return current;
+        });
+        
+        setMicrophoneState("playing");
+        setPendingTurn(null);
+      },
+      onError: (error) => {
+        if (pendingTurn) {
+          setConversationTurns((current) => {
+            const existingIndex = current.findIndex((t) => t.id === pendingTurn.turnId);
+            if (existingIndex >= 0) {
+              const updated = [...current];
+              updated[existingIndex] = {
+                ...updated[existingIndex],
+                status: "error",
+                errorMessage: error.message,
+              };
+              return updated;
+            }
+            return current;
+          });
+        }
+        setMicrophoneState("error");
+        setPendingTurn(null);
+        setPlaybackError(error.message);
+      },
+      onClose: () => {
+        setSocketConnected(false);
+      },
+    });
 
-    clearPendingTimers();
-    setSpeakerStates((current) => ({
+    voiceSocketRef.current = socket;
+
+    const config: SocketConfig = {
+      sourceLanguage: sourceLanguage.code,
+      targetLanguage: targetLanguage.code,
+      dialectHint: sourceProfile.selectedDialect,
+      sourceDialect: sourceProfile.selectedDialect,
+      speakingStyle: sourceProfile.speakingStyle,
+      regionalSlang: sourceProfile.regionalSlang,
+    };
+
+    void socket.connect(config).catch((error) => {
+      setSocketConnected(false);
+      setPlaybackError(
+        error instanceof Error
+          ? error.message
+          : "Could not connect to the voice WebSocket service."
+      );
+    });
+
+    return () => {
+      wsUnmountingRef.current = true;
+      socket.disconnect();
+      voiceSocketRef.current = null;
+      setSocketConnected(false);
+      setTimeout(() => {
+        wsUnmountingRef.current = false;
+      }, 0);
+    };
+  }, [shouldConnect, sourceLanguage.code, targetLanguage.code, sourceProfile.selectedDialect, sourceProfile.speakingStyle, sourceProfile.regionalSlang, detectedLanguage, manualLanguageOverride]);
+
+  useEffect(() => {
+    if (!isRecording) {
+      if (recordingTimerRef.current) {
+        window.clearInterval(recordingTimerRef.current);
+        recordingTimerRef.current = null;
+      }
+      return;
+    }
+    recordingTimerRef.current = window.setInterval(() => {
+      setElapsedSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => {
+      if (recordingTimerRef.current) {
+        window.clearInterval(recordingTimerRef.current);
+        recordingTimerRef.current = null;
+      }
+    };
+  }, [isRecording]);
+
+  useEffect(() => {
+    const currentSessionId = recordingSessionIdRef.current;
+    return () => {
+      disposedRef.current = true;
+      requestControllerRef.current?.abort();
+      stopAllAudio();
+      const recorder = mediaRecorderRef.current;
+      if (recorder?.state === "recording" && recordingSessionIdRef.current === currentSessionId) {
+        discardRecordingRef.current = true;
+        recorder.stop();
+      } else if (recorder?.stream) {
+        recorder.stream.getTracks().forEach((track: MediaStreamTrack) => track.stop());
+      }
+    };
+  }, []);
+
+  const stopAllAudio = useCallback(() => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.src = "";
+      audioRef.current = null;
+    }
+    if (audioProgressIntervalRef.current) {
+      window.clearInterval(audioProgressIntervalRef.current);
+      audioProgressIntervalRef.current = null;
+    }
+    currentlyPlayingTurnId.current = null;
+    setConversationTurns((current) =>
+      current.map((turn) => ({
+        ...turn,
+        audioPlaybackState: "idle",
+        audioProgress: 0,
+      }))
+    );
+  }, []);
+
+  const playAndTrackAudio = useCallback(async (audioBase64: string, turnId: string) => {
+    stopAllAudio();
+    
+    const audio = new Audio(`data:audio/mpeg;base64,${audioBase64}`);
+    audioRef.current = audio;
+    currentlyPlayingTurnId.current = turnId;
+    
+    setConversationTurns((current) =>
+      current.map((turn) =>
+        turn.id === turnId
+          ? { ...turn, audioPlaybackState: "playing", audioProgress: 0 }
+          : turn
+      )
+    );
+
+    return new Promise<void>((resolve, reject) => {
+      const updateProgress = () => {
+        if (audioRef.current && currentlyPlayingTurnId.current === turnId) {
+          setConversationTurns((current) =>
+            current.map((turn) =>
+              turn.id === turnId
+                ? { ...turn, audioProgress: audioRef.current!.currentTime, audioDuration: audioRef.current!.duration || 0 }
+                : turn
+            )
+          );
+        }
+      };
+
+      audioRef.current!.addEventListener("timeupdate", updateProgress);
+      
+      audioRef.current!.onended = () => {
+        audioRef.current!.removeEventListener("timeupdate", updateProgress);
+        if (audioProgressIntervalRef.current) {
+          window.clearInterval(audioProgressIntervalRef.current);
+          audioProgressIntervalRef.current = null;
+        }
+        if (currentlyPlayingTurnId.current === turnId) {
+          currentlyPlayingTurnId.current = null;
+        }
+        setConversationTurns((current) =>
+          current.map((turn) =>
+            turn.id === turnId
+              ? { ...turn, audioPlaybackState: "idle", audioProgress: 0 }
+              : turn
+          )
+        );
+        setMicrophoneState("idle");
+        setElapsedSeconds(0);
+        resolve();
+      };
+      
+      audioRef.current!.onerror = () => {
+        audioRef.current!.removeEventListener("timeupdate", updateProgress);
+        if (audioProgressIntervalRef.current) {
+          window.clearInterval(audioProgressIntervalRef.current);
+          audioProgressIntervalRef.current = null;
+        }
+        if (currentlyPlayingTurnId.current === turnId) {
+          currentlyPlayingTurnId.current = null;
+        }
+        setConversationTurns((current) =>
+          current.map((turn) =>
+            turn.id === turnId
+              ? { ...turn, audioPlaybackState: "idle", audioProgress: 0 }
+              : turn
+          )
+        );
+        setMicrophoneState("idle");
+        setElapsedSeconds(0);
+        reject(new Error("Audio playback failed"));
+      };
+      
+      audioRef.current!.play().catch((error) => {
+        audioRef.current!.removeEventListener("timeupdate", updateProgress);
+        if (currentlyPlayingTurnId.current === turnId) {
+          currentlyPlayingTurnId.current = null;
+        }
+        setConversationTurns((current) =>
+          current.map((turn) =>
+            turn.id === turnId
+              ? { ...turn, audioPlaybackState: "idle", audioProgress: 0 }
+              : turn
+          )
+        );
+        setMicrophoneState("idle");
+        setElapsedSeconds(0);
+        reject(error);
+      });
+    });
+  }, [stopAllAudio]);
+
+  const handlePlayPause = useCallback((turnId: string) => {
+    const turn = conversationTurns.find((t) => t.id === turnId);
+    if (!turn || !turn.audioBase64) return;
+
+    if (turn.audioPlaybackState === "playing") {
+      if (audioRef.current) {
+        audioRef.current.pause();
+      }
+      if (audioProgressIntervalRef.current) {
+        window.clearInterval(audioProgressIntervalRef.current);
+        audioProgressIntervalRef.current = null;
+      }
+      setConversationTurns((current) =>
+        current.map((t) =>
+          t.id === turnId ? { ...t, audioPlaybackState: "paused" } : t
+        )
+      );
+    } else {
+      if (currentlyPlayingTurnId.current && currentlyPlayingTurnId.current !== turnId) {
+        stopAllAudio();
+      }
+      setMicrophoneState("playing");
+      void playAndTrackAudio(turn.audioBase64, turnId).catch(() => {
+        setPlaybackError("Audio playback was blocked. Tap the play button again or check your device volume.");
+      });
+    }
+  }, [conversationTurns, stopAllAudio, playAndTrackAudio]);
+
+  const cancelActiveWork = useCallback(() => {
+    const logger = createLogger("MICROPHONE");
+    const sessionId = recordingSessionIdRef.current;
+    requestControllerRef.current?.abort();
+    requestControllerRef.current = null;
+    voiceSocketRef.current?.cancelTurn();
+
+    const recorder = mediaRecorderRef.current;
+    if (recorder?.state === "recording") {
+      discardRecordingRef.current = true;
+      logMicrophone(logger, "RECORDING_STOP", { reason: "user_cancel", sessionId });
+      recorder.stop();
+      return;
+    }
+
+    recorder?.stream.getTracks().forEach((track: MediaStreamTrack) => track.stop());
+    logMicrophone(logger, "RECORDING_STOP", { reason: "user_cancel_tracks_stopped", sessionId });
+    mediaRecorderRef.current = null;
+    setMicrophoneState("idle");
+    setElapsedSeconds(0);
+  }, []);
+
+  const resetConversationUi = useCallback(() => {
+    cancelActiveWork();
+    stopAllAudio();
+    setConversationTurns([]);
+    setPlaybackError("");
+    setDetectedLanguage(null);
+    setManualLanguageOverride(null);
+  }, [cancelActiveWork, stopAllAudio]);
+
+  const updateLanguage = useCallback((speaker: "a" | "b", languageCode: string) => {
+    setProfiles((current) => ({
       ...current,
-      [speaker]: { elapsedSeconds: 0, processingStage: "recognizing", status: "recording" },
+      [speaker]: changeProfileLanguage(current[speaker], languageCode),
     }));
-    setActiveSpeaker(speaker);
-  };
+    resetConversationUi();
+  }, [resetConversationUi]);
 
-  const retrySpeaker = (speaker: SpeakerId) => {
-    setSpeakerStates((current) => ({ ...current, [speaker]: INITIAL_SPEAKER_STATES[speaker] }));
-  };
+  const swapLanguages = useCallback(() => {
+    setProfiles((current) => ({
+      a: { ...current.b, speakerId: "a" as const },
+      b: { ...current.a, speakerId: "b" as const },
+    }));
+    resetConversationUi();
+  }, [resetConversationUi]);
 
-  const clearConversation = () => {
-    if (window.confirm("Clear this conversation view?")) resetConversationUi();
-  };
+  const updateProfile = useCallback((speaker: "a" | "b", updater: (profile: RegionalProfile) => RegionalProfile) => {
+    setProfiles((current) => ({
+      ...current,
+      [speaker]: updater(current[speaker]),
+    }));
+  }, []);
 
-  const endConversation = () => {
-    if (window.confirm("End this conversation and return to Sindhi Voice?")) onExitWorkspace();
-  };
+  const handleDialectChange = useCallback((speaker: "a" | "b", dialect: string) => {
+    updateProfile(speaker, (profile) => selectProfileDialect(profile, dialect));
+  }, [updateProfile]);
+
+  const handleStyleChange = useCallback((speaker: "a" | "b", style: SpeakingStyle) => {
+    updateProfile(speaker, (profile) => ({ ...profile, speakingStyle: style }));
+  }, [updateProfile]);
+
+  const handleToggleSlang = useCallback((speaker: "a" | "b") => {
+    updateProfile(speaker, (profile) => ({ ...profile, regionalSlang: !profile.regionalSlang }));
+  }, [updateProfile]);
+
+  const canTranslate = useCallback((sourceLang: string, targetLang: string) => (
+    Boolean(voiceCapabilities?.ready && voiceCapabilities.supported_pairs.some((pair) => (
+      (pair.source_lang === sourceLang && pair.target_lang === targetLang) ||
+      (pair.source_lang === targetLang && pair.target_lang === sourceLang)
+    )))
+  ), [voiceCapabilities]);
+
+  const submitRecordedTurn = useCallback(async (audio: Blob) => {
+    const controller = new AbortController();
+    requestControllerRef.current = controller;
+    const turnId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const currentSourceLang = detectedLanguage === "te" ? speakerALanguage : 
+      detectedLanguage === "hi" ? speakerBLanguage : speakerALanguage;
+    const currentTargetLang = detectedLanguage === "te" ? speakerBLanguage : 
+      detectedLanguage === "hi" ? speakerALanguage : speakerBLanguage;
+    const currentProfile = detectedLanguage === "te" ? profiles.a : 
+      detectedLanguage === "hi" ? profiles.b : profiles.a;
+    const regional = buildDialectContext(currentProfile);
+
+    const optimisticTurn: ConversationTurn = {
+      id: turnId,
+      timestamp: formatTurnTime(),
+      latencyMs: 0,
+      isSimulated: false,
+      modeMessage: "",
+      detectedLanguage: detectedLanguage || "te",
+      sourceLanguage: currentSourceLang,
+      sourceText: "",
+      targetLanguage: currentTargetLang,
+      translatedText: "",
+      audioBase64: "",
+      audioPlaybackState: "idle",
+      audioDuration: 0,
+      audioProgress: 0,
+      status: "pending",
+      sourceDialect: regional.sourceDialect,
+      speakingStyle: regional.speakingStyle,
+      regionalSlang: regional.regionalSlang,
+    };
+
+    setConversationTurns((current) => [...current, optimisticTurn]);
+    setPendingTurn({
+      sourceLanguage: currentSourceLang,
+      targetLanguage: currentTargetLang,
+      transcript: "",
+      translation: "",
+      audioBase64: "",
+      isSimulated: false,
+      modeMessage: "",
+      latencyMs: 0,
+      turnId,
+      sourceDialect: regional.sourceDialect,
+      speakingStyle: regional.speakingStyle,
+      regionalSlang: regional.regionalSlang,
+    });
+
+    try {
+      const result = await translateVoiceTurn({
+        audio,
+        dialectHint: regional.sourceDialect || currentSourceLang.regionalProfile,
+        filename: `sindhi-voice-${turnId}.webm`,
+        signal: controller.signal,
+        sourceLanguage: currentSourceLang.code,
+        targetLanguage: currentTargetLang.code,
+        sourceDialect: regional.sourceDialect,
+        speakingStyle: regional.speakingStyle,
+        regionalSlang: regional.regionalSlang,
+      });
+
+      if (controller.signal.aborted || disposedRef.current) return;
+
+      const finalDetectedLang = result.source_lang as "te" | "hi";
+      const finalSourceLang = finalDetectedLang === "te" ? speakerALanguage : speakerBLanguage;
+      const finalTargetLang = finalDetectedLang === "te" ? speakerBLanguage : speakerALanguage;
+
+      setConversationTurns((current) => {
+        const existingIndex = current.findIndex((t) => t.id === turnId);
+        if (existingIndex >= 0) {
+          const updated = [...current];
+          updated[existingIndex] = {
+            ...updated[existingIndex],
+            detectedLanguage: finalDetectedLang,
+            sourceLanguage: finalSourceLang,
+            sourceText: result.transcript,
+            targetLanguage: finalTargetLang,
+            translatedText: result.translated_text,
+            audioBase64: result.audio_base64,
+            audioPlaybackState: "idle",
+            audioDuration: 0,
+            audioProgress: 0,
+            status: "completed",
+            latencyMs: result.latency.total_ms,
+            isSimulated: result.simulated,
+            modeMessage: result.message,
+          };
+          return updated;
+        }
+        return current;
+      });
+
+      if (!result.simulated && result.audio_base64) {
+        void playAndTrackAudio(result.audio_base64, turnId).catch(() => {
+          if (!disposedRef.current) setPlaybackError("Translation is ready. Use the play button if automatic audio is blocked by your browser.");
+        });
+      }
+    } catch (error) {
+      if (controller.signal.aborted || disposedRef.current) return;
+
+      setConversationTurns((current) => {
+        const existingIndex = current.findIndex((t) => t.id === turnId);
+        if (existingIndex >= 0) {
+          const updated = [...current];
+          updated[existingIndex] = {
+            ...updated[existingIndex],
+            status: "error",
+            errorMessage: getVoiceServiceError(error) || "We could not process this voice turn. Please try again.",
+          };
+          return updated;
+        }
+        return current;
+      });
+
+      setMicrophoneState("error");
+      setPlaybackError(getVoiceServiceError(error) || "We could not process this voice turn. Please try again.");
+    } finally {
+      if (requestControllerRef.current === controller) requestControllerRef.current = null;
+      setPendingTurn(null);
+    }
+  }, [detectedLanguage, speakerALanguage, speakerBLanguage, profiles, playAndTrackAudio]);
+
+  const startRecording = useCallback(async () => {
+    const logger = createLogger("MICROPHONE");
+    const sessionId = ++recordingSessionIdRef.current;
+    disposedRef.current = false;
+    discardRecordingRef.current = false;
+    
+    // Enable WebSocket connection on first recording attempt
+    setShouldConnect(true);
+    
+    logMicrophone(logger, "RECORDING_START", { 
+      action: "permission_check_start", 
+      sessionId 
+    });
+    
+    if (isProcessing) {
+      logMicrophone(logger, "RECORDING_ERROR", { reason: "conversation_busy", sessionId });
+      return;
+    }
+
+    if (!voiceCapabilities) {
+      setMicrophoneState("error");
+      setPlaybackError(capabilityError || "Checking whether the local voice service is ready.");
+      return;
+    }
+
+    if (!voiceCapabilities.ready) {
+      setMicrophoneState("error");
+      setPlaybackError(capabilityError || "The local voice service is not configured yet.");
+      return;
+    }
+
+    if (!canTranslate(speakerALanguage.code, speakerBLanguage.code)) {
+      setMicrophoneState("error");
+      setPlaybackError("Live voice currently supports the Telugu ↔ Hindi pair. The other listed languages remain available to select for upcoming support.");
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setMicrophoneState("error");
+      setPlaybackError("This browser does not provide microphone recording. Use a current browser over HTTPS or localhost.");
+      logMicrophone(logger, "RECORDING_ERROR", { reason: "no_media_devices_or_mediarecorder", sessionId });
+      return;
+    }
+
+    const permission = await checkMicrophonePermission();
+    if (!permission.allowed) {
+      setMicrophoneState("error");
+      setPlaybackError(permission.error);
+      logMicrophone(logger, "PERMISSION_DENIED", { sessionId });
+      return;
+    }
+
+    logMicrophone(logger, "PERMISSION_GRANTED", { sessionId });
+
+    discardRecordingRef.current = false;
+    setPlaybackError("");
+    setMicrophoneState("requesting");
+    setElapsedSeconds(0);
+    setDetectedLanguage(null);
+    setManualLanguageOverride(null);
+
+    try {
+      const stream = await getUserMediaWithTimeout(
+        { audio: { autoGainControl: true, echoCancellation: true, noiseSuppression: true } },
+        10000,
+      );
+
+      if (disposedRef.current || discardRecordingRef.current) {
+        stream.getTracks().forEach((track: MediaStreamTrack) => track.stop());
+        logMicrophone(logger, "RECORDING_STOP", { reason: "disposed_or_discarded", sessionId });
+        return;
+      }
+
+      logMicrophone(logger, "RECORDING_START", { 
+        action: "stream_acquired",
+        sessionId,
+        trackCount: stream.getTracks().length,
+        trackSettings: stream.getTracks().map((t: MediaStreamTrack) => t.getSettings())
+      });
+
+      const preferredMimeType = getRecordingMimeType();
+      let recorder: MediaRecorder;
+      try {
+        recorder = preferredMimeType
+          ? new MediaRecorder(stream, { mimeType: preferredMimeType })
+          : new MediaRecorder(stream);
+        logMicrophone(logger, "RECORDING_START", { 
+          action: "mediarecorder_initialized",
+          sessionId,
+          mimeType: recorder.mimeType,
+          state: recorder.state 
+        });
+      } catch {
+        stream.getTracks().forEach((track) => track.stop());
+        logMicrophone(logger, "RECORDING_ERROR", { reason: "mediarecorder_init_failed", sessionId });
+        throw new Error("Unable to initialize the microphone recorder. Please try again.");
+      }
+      const audioChunks: BlobPart[] = [];
+      let chunkCount = 0;
+
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) {
+          audioChunks.push(event.data);
+          chunkCount++;
+          if (chunkCount % 50 === 0) {
+            logMicrophone(logger, "AUDIO_CHUNK_RECEIVED", { 
+              sessionId,
+              chunksReceived: chunkCount,
+              currentSize: event.data.size 
+            });
+          }
+        }
+      };
+
+      recorder.onerror = (event) => {
+        if (disposedRef.current) return;
+        setMicrophoneState("error");
+        setPlaybackError("The microphone recorder stopped unexpectedly. Please try again.");
+        logMicrophone(logger, "RECORDING_ERROR", { reason: "recorder_error", sessionId, error: event.error });
+      };
+
+      recorder.onstop = () => {
+        recorder.stream.getTracks().forEach((track: MediaStreamTrack) => track.stop());
+        logMicrophone(logger, "TRACKS_STOPPED", { sessionId, trackCount: recorder.stream.getTracks().length });
+        
+        if (mediaRecorderRef.current === recorder) mediaRecorderRef.current = null;
+
+        if (discardRecordingRef.current || disposedRef.current) {
+          discardRecordingRef.current = false;
+          logMicrophone(logger, "RECORDING_STOP", { reason: "discarded_or_disposed", sessionId });
+          setMicrophoneState("idle");
+          setElapsedSeconds(0);
+          return;
+        }
+
+        const recording = new Blob(audioChunks, { type: recorder.mimeType || preferredMimeType || "audio/webm" });
+        logMicrophone(logger, "BLOB_CREATED", { 
+          sessionId,
+          blobSize: recording.size,
+          mimeType: recording.type,
+          chunkCount: audioChunks.length
+        });
+        
+        if (!recording.size) {
+          setMicrophoneState("error");
+          setPlaybackError("No audio was captured. Please try again and speak after recording starts.");
+          logMicrophone(logger, "RECORDING_ERROR", { reason: "empty_recording", sessionId });
+          return;
+        }
+
+        setMicrophoneState("processing");
+        void submitRecordedTurn(recording);
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start(100);
+      logMicrophone(logger, "RECORDING_ACTIVE", { sessionId, interval: 100 });
+      setMicrophoneState("recording");
+      setElapsedSeconds(0);
+    } catch (error) {
+      if (disposedRef.current) return;
+      setMicrophoneState("idle");
+      setElapsedSeconds(0);
+
+      let errorMessage = "We could not process this voice turn. Please try again.";
+      if (error instanceof Error) {
+        const name = error.name;
+        if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+          errorMessage =
+            "Microphone access was denied. Please allow microphone access in your browser settings and try again.";
+        } else if (name === "NotFoundError") {
+          errorMessage =
+            "No microphone was found. Please connect a microphone and try again.";
+        } else if (name === "NotReadableError") {
+          errorMessage =
+            "The microphone could not be accessed. It may be in use by another application.";
+        } else if (name === "OverconstrainedError") {
+          errorMessage =
+            "The microphone does not meet the required audio constraints. Please try again.";
+        } else if (error.message.includes("timed out")) {
+          errorMessage = error.message;
+        } else {
+          errorMessage = error.message;
+        }
+      }
+
+      setMicrophoneState("error");
+      setPlaybackError(errorMessage);
+      logMicrophone(logger, "RECORDING_ERROR", { reason: "exception", sessionId, error: errorMessage });
+    }
+  }, [isProcessing, voiceCapabilities, capabilityError, canTranslate, speakerALanguage, speakerBLanguage, submitRecordedTurn]);
+
+  const stopRecording = useCallback(() => {
+    const logger = createLogger("MICROPHONE");
+    const sessionId = recordingSessionIdRef.current;
+    const recorder = mediaRecorderRef.current;
+    if (!recorder || recorder.state !== "recording") {
+      logMicrophone(logger, "RECORDING_ERROR", { reason: "no_recorder_or_not_recording", sessionId, state: recorder?.state });
+      return;
+    }
+
+    setMicrophoneState("processing");
+    logMicrophone(logger, "USER_STOP_REQUEST", { sessionId });
+    logMicrophone(logger, "RECORDING_STOP", { reason: "user_stop", sessionId });
+    recorder.stop();
+  }, []);
+
+  const handleMicrophone = useCallback(() => {
+    if (microphoneState === "recording") {
+      stopRecording();
+      return;
+    }
+
+    if (microphoneState === "requesting" || isProcessing) return;
+    void startRecording();
+  }, [microphoneState, isProcessing, startRecording, stopRecording]);
+
+  const retryMicrophone = useCallback(() => {
+    setMicrophoneState("idle");
+    setElapsedSeconds(0);
+    setPlaybackError("");
+  }, []);
+
+  const confirmClearConversation = useCallback(() => {
+    setShowClearConfirm(false);
+    resetConversationUi();
+  }, [resetConversationUi]);
+
+  const cancelClearConversation = useCallback(() => {
+    setShowClearConfirm(false);
+  }, []);
+
+  const endConversation = useCallback(() => {
+    if (window.confirm("End this conversation and return to Sindhi Voice?")) {
+      cancelActiveWork();
+      onExitWorkspace();
+    }
+  }, [cancelActiveWork, onExitWorkspace]);
 
   return (
     <div className="min-h-dvh overflow-x-hidden bg-surface text-on-surface">
@@ -215,6 +1014,14 @@ export function ConversationWorkspace({
               <Icon name={resolvedScheme === "light" ? "dark_mode" : "light_mode"} size={18} />
             </button>
             <button
+              aria-label="Language settings"
+              className="grid size-9 place-items-center rounded-full border-0 bg-surface-container text-on-surface-variant transition-all hover:-translate-y-0.5 hover:bg-surface-container-high hover:text-on-surface"
+              onClick={() => setShowLanguageSettings(true)}
+              type="button"
+            >
+              <Icon name="tune" size={18} />
+            </button>
+            <button
               aria-label="End conversation"
               className="min-h-9 rounded-full border-0 bg-error-container px-3 text-[10px] font-extrabold tracking-[0.02em] text-on-error-container transition-all hover:-translate-y-0.5 hover:bg-error hover:text-white max-[359px]:grid max-[359px]:size-9 max-[359px]:min-h-0 max-[359px]:place-items-center max-[359px]:px-0 sm:px-3.5"
               onClick={endConversation}
@@ -232,67 +1039,130 @@ export function ConversationWorkspace({
           <div className="max-w-2xl">
             <p className="m-0 text-[10px] font-extrabold uppercase tracking-[0.115em] text-primary">Speak your language. Understand everyone.</p>
             <h1 className="m-0 mt-2 font-serif text-[clamp(1.9rem,1.4rem+1.8vw,2.75rem)] font-semibold leading-[1.1] tracking-[-0.04em] text-on-surface" id="conversation-title">
-              A natural conversation, in two languages.
+              One microphone. Two languages. Natural conversation.
             </h1>
             <p className="mb-0 mt-3 max-w-xl text-[13px] font-medium leading-[1.65] text-on-surface-variant sm:text-sm">
-              Each person speaks naturally. Sindhi Voice prepares a clear delivery in the other person’s chosen language.
+              Tap the microphone and speak. Sindhi Voice detects the language, translates, and plays the response.
             </p>
           </div>
           <button
-            aria-label="Swap Speaker 1 and Speaker 2 languages"
-            className="inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-full border border-card-border bg-surface-container-lowest px-4 text-[10px] font-extrabold text-primary shadow-sm transition-all hover:-translate-y-0.5 hover:bg-surface-container-low"
+            aria-label="Swap languages"
+            className="inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-full border border-card-border bg-surface-container-lowest px-4 text-[10px] font-extrabold text-primary shadow-sm transition-all hover:-translate-y-0.5 hover:bg-surface-container-low disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:translate-y-0"
+            disabled={isProcessing}
             onClick={swapLanguages}
             type="button"
           >
             <Icon name="swap_horiz" size={18} />
-            <span>Swap languages</span>
+            <span>Swap</span>
           </button>
         </section>
 
         <section
           aria-live="polite"
           className={`mt-7 flex items-start gap-3 rounded-2xl border border-card-border px-4 py-3 sm:items-center ${
-            status.tone === "ready" ? "bg-surface-container-low/70" : "bg-surface-container"
+            microphoneState === "idle" ? "bg-surface-container-low/70" : 
+            microphoneState === "recording" ? "bg-error/5 border-error/20" :
+            microphoneState === "processing" ? "bg-primary/5 border-primary/20" :
+            microphoneState === "playing" ? "bg-secondary/5 border-secondary/20" :
+            "bg-surface-container"
           }`}
         >
           <span
             aria-hidden="true"
             className={`mt-1 size-2.5 shrink-0 rounded-full sm:mt-0 ${
-              status.tone === "listening"
-                ? "animate-pulse bg-secondary-fixed-dim shadow-[0_0_0_5px_rgba(112,249,219,0.14)]"
-                : status.tone === "processing"
+              microphoneState === "recording"
+                ? "animate-pulse bg-error shadow-[0_0_0_5px_rgba(186,26,26,0.14)]"
+                : microphoneState === "processing"
                   ? "animate-spin border-2 border-primary/20 border-t-primary bg-transparent"
-                  : "bg-primary shadow-[0_0_0_5px_rgba(8,127,112,0.10)]"
+                  : microphoneState === "playing"
+                    ? "animate-pulse bg-secondary shadow-[0_0_0_5px_rgba(112,249,219,0.14)]"
+                    : microphoneState === "error"
+                      ? "bg-error shadow-[0_0_0_5px_rgba(186,26,26,0.12)]"
+                      : "bg-primary shadow-[0_0_0_5px_rgba(8,127,112,0.10)]"
             }`}
           />
           <div className="min-w-0">
-            <strong className="block text-[11px] font-extrabold text-on-surface">{status.title}</strong>
-            <p className="m-0 mt-0.5 text-[10px] font-medium leading-4 text-on-surface-variant">{status.description}</p>
+            <strong className="block text-[11px] font-extrabold text-on-surface">
+              {microphoneState === "recording" ? `Recording · ${formatElapsedTime(elapsedSeconds)}` :
+               microphoneState === "processing" ? "Processing voice turn…" :
+               microphoneState === "playing" ? "Playing translation…" :
+               microphoneState === "error" ? "Voice turn needs attention" :
+               "Ready to speak"}
+            </strong>
+            <p className="m-0 mt-0.5 text-[10px] font-medium leading-4 text-on-surface-variant">
+              {microphoneState === "idle" ? `Tap microphone to speak in ${speakerALanguage.name} or ${speakerBLanguage.name}` :
+               microphoneState === "recording" ? "Tap again to stop recording" :
+               microphoneState === "processing" ? "Recognizing, translating, and preparing audio" :
+               microphoneState === "playing" ? "Translated audio is playing" :
+               microphoneState === "error" ? playbackError || "Tap retry to try again" :
+               "Waiting for voice service"}
+            </p>
           </div>
-          <span className="ml-auto hidden shrink-0 rounded-full bg-surface-container-lowest px-2 py-1 text-[9px] font-bold tracking-[0.03em] text-on-surface-variant sm:inline-flex">Turn-based conversation</span>
+          <span className="ml-auto hidden shrink-0 rounded-full bg-surface-container-lowest px-2 py-1 text-[9px] font-bold tracking-[0.03em] text-on-surface-variant sm:inline-flex">
+            {voiceCapabilities?.mode === "mock" ? "Mock mode · no Groq calls" : isCurrentPairSupported ? (socketConnected ? "Live Telugu ↔ Hindi · WS connected" : "Live Telugu ↔ Hindi · WS connecting") : voiceCapabilities ? "Pair not enabled yet" : "Connecting voice service"}
+          </span>
         </section>
 
-        <section className="mt-6 grid grid-cols-1 gap-5 md:grid-cols-2" aria-label="Speaker microphone controls">
-          <SpeakerMicrophonePanel
-            isBlocked={conversationBusy && activeSpeaker !== "a"}
-            language={speakerALanguage}
-            listenerLanguage={speakerBLanguage}
-            onLanguageChange={(languageCode) => updateLanguage("a", languageCode)}
-            onMicrophone={() => handleMicrophone("a")}
-            onRetry={() => retrySpeaker("a")}
-            speaker="a"
-            state={speakerStates.a}
-          />
-          <SpeakerMicrophonePanel
-            isBlocked={conversationBusy && activeSpeaker !== "b"}
-            language={speakerBLanguage}
-            listenerLanguage={speakerALanguage}
-            onLanguageChange={(languageCode) => updateLanguage("b", languageCode)}
-            onMicrophone={() => handleMicrophone("b")}
-            onRetry={() => retrySpeaker("b")}
-            speaker="b"
-            state={speakerStates.b}
-          />
+        <section className="mt-6 flex flex-col items-center gap-4" aria-label="Microphone control">
+          <div className="relative flex flex-col items-center gap-4">
+            <div className="relative flex flex-col items-center gap-3">
+              {detectedLanguage && (
+                <div className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-[10px] font-extrabold ${detectedLanguage === "te" ? "bg-primary/10 text-primary" : "bg-primary-container/10 text-on-primary-container"}`}>
+                  <Icon name="check_circle" size={14} />
+                  <span>Detected: {detectedLanguage === "te" ? speakerALanguage.name : speakerBLanguage.name}</span>
+                  {manualLanguageOverride && (
+                    <span className="ml-1.5 text-[9px] opacity-70">(manual)</span>
+                  )}
+                </div>
+              )}
+              <button
+                aria-label={microphoneState === "recording" ? "Stop recording" : microphoneState === "processing" ? "Processing…" : "Start recording"}
+                aria-pressed={microphoneState === "recording"}
+                className={`relative z-10 grid size-36 place-items-center rounded-full border-0 transition-all duration-200 hover:-translate-y-1 hover:scale-[1.025] disabled:cursor-not-allowed disabled:opacity-50 ${
+                  microphoneState === "recording"
+                    ? "bg-error text-white shadow-[0_0_0_12px_rgba(186,26,26,0.15),0_20px_40px_rgba(186,26,26,0.25)]"
+                    : microphoneState === "processing"
+                      ? "bg-primary text-on-primary animate-pulse shadow-[0_0_0_12px_rgba(8,127,112,0.15)]"
+                      : microphoneState === "playing"
+                        ? "bg-secondary text-on-secondary shadow-[0_0_0_12px_rgba(112,249,219,0.15)]"
+                        : microphoneState === "error"
+                          ? "bg-error text-white shadow-[0_0_0_12px_rgba(186,26,26,0.15)]"
+                          : "bg-primary text-on-primary shadow-[0_16px_30px_rgba(0,100,88,0.25)] hover:bg-primary-container"
+                }`}
+                disabled={!canRecord}
+                onClick={handleMicrophone}
+                type="button"
+              >
+                <Icon name={microphoneState === "recording" ? "mic" : "mic"} size={48} />
+                {microphoneState === "recording" && (
+                  <span aria-hidden="true" className="absolute -inset-5 -z-10 animate-ping rounded-full border border-error/40" />
+                )}
+                {microphoneState === "processing" && (
+                  <span aria-hidden="true" className="absolute -inset-5 -z-10 animate-ping rounded-full border border-primary/40" />
+                )}
+              </button>
+              <p className={`m-0 text-center text-[11px] font-bold ${microphoneState === "recording" ? "text-error" : microphoneState === "error" ? "text-error" : "text-on-surface-variant"}`}>
+                {statusCopy(microphoneState, elapsedSeconds)}
+              </p>
+            </div>
+
+            {microphoneState === "error" && (
+              <button
+                className="inline-flex items-center gap-2 rounded-full border-0 bg-error px-4 py-2 text-sm font-extrabold text-white transition-all hover:-translate-y-0.5 hover:bg-error-container"
+                onClick={retryMicrophone}
+                type="button"
+              >
+                <Icon name="autorenew" size={18} />
+                <span>Retry</span>
+              </button>
+            )}
+
+            {playbackError && microphoneState !== "error" && (
+              <p className="mx-auto max-w-md text-center text-[10px] font-semibold leading-4 text-error" role="alert">
+                {playbackError}
+              </p>
+            )}
+          </div>
         </section>
 
         <section className="mt-8 rounded-3xl border border-card-border bg-surface-container-lowest p-5 shadow-[0_10px_28px_rgba(0,83,72,0.055)] sm:p-6" aria-labelledby="transcript-title">
@@ -303,7 +1173,7 @@ export function ConversationWorkspace({
             </div>
             <button
               className="min-h-8 rounded-full border border-card-border bg-transparent px-3 text-[10px] font-extrabold text-on-surface-variant transition-colors hover:bg-surface-container-low hover:text-on-surface"
-              onClick={clearConversation}
+              onClick={() => setShowClearConfirm(true)}
               type="button"
             >
               Clear conversation
@@ -311,16 +1181,16 @@ export function ConversationWorkspace({
           </div>
 
           <div className="mt-5 min-h-40 max-h-[430px] overflow-y-auto rounded-2xl border border-dashed border-primary/20 bg-surface-container-low/45">
-            {transcriptEntries.length > 0 ? (
+            {conversationTurns.length > 0 ? (
               <div className="space-y-3 p-3">
-                {transcriptEntries.map((entry) => <TranscriptEntryCard entry={entry} key={entry.id} />)}
+                {conversationTurns.map((turn) => <ConversationMessage turn={turn} onPlayPause={handlePlayPause} key={turn.id} />)}
               </div>
             ) : (
               <div className="mx-auto flex min-h-40 max-w-lg items-center gap-3 p-5">
                 <span className="grid size-11 shrink-0 place-items-center rounded-full bg-surface-container-high text-primary"><Icon name="record_voice_over" size={22} /></span>
                 <div>
                   <strong className="block text-[11px] font-extrabold text-on-surface">Your conversation will appear here.</strong>
-                  <p className="m-0 mt-1 text-[11px] font-medium leading-5 text-on-surface-variant">Recognized speech, its translated delivery, and playback controls will populate after the speech services are connected.</p>
+                  <p className="m-0 mt-1 text-[11px] font-medium leading-5 text-on-surface-variant">Tap the microphone and speak in either language. The translation will appear here.</p>
                 </div>
               </div>
             )}
@@ -328,222 +1198,352 @@ export function ConversationWorkspace({
         </section>
 
         <p className="mx-auto mt-4 max-w-3xl text-center text-[10px] font-semibold leading-4 text-on-surface-variant">
-          Frontend prototype only — microphone, location context, speech recognition, translation, and playback are ready for backend integration.
+          {voiceCapabilities?.mode === "mock"
+            ? "Mock mode validates microphone uploads without generating a real transcript, translation, or playback audio."
+            : "Live voice uses the connected local speech pipeline when it is running. Telugu ↔ Hindi is enabled today; the remaining scheduled languages are selector-ready for future service support."}
         </p>
       </main>
+
+      {showLanguageSettings && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm px-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="language-settings-title"
+        >
+          <div className="w-full max-w-md">
+            <article className="relative rounded-3xl border border-card-border bg-surface-container-lowest p-6 shadow-[0_25px_50px_rgba(0,0,0,0.3)] animate-scale-in">
+              <div className="flex items-center justify-between gap-4 mb-6">
+                <h3 id="language-settings-title" className="m-0 text-lg font-extrabold text-on-surface">Conversation languages</h3>
+                <button
+                  aria-label="Close language settings"
+                  className="p-1.5 rounded-full text-on-surface-variant hover:bg-surface-container-low transition-colors"
+                  onClick={() => setShowLanguageSettings(false)}
+                  type="button"
+                >
+                  <Icon name="close" size={20} />
+                </button>
+              </div>
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-[9px] font-extrabold uppercase tracking-[0.085em] text-on-surface-variant mb-2">Speaker A language</label>
+                  <select
+                    className="w-full appearance-none bg-surface-container-lowest border border-card-border rounded-lg px-3 py-2.5 text-sm font-bold text-on-surface outline-none focus:ring-2 focus:ring-primary focus:border-primary"
+                    value={profiles.a.languageCode}
+                    onChange={(e) => updateLanguage("a", e.target.value)}
+                  >
+                    {SCHEDULED_LANGUAGES.map((lang) => (
+                      <option key={lang.code} value={lang.code}>{lang.name} — {lang.nativeName}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[9px] font-extrabold uppercase tracking-[0.085em] text-on-surface-variant mb-2">Speaker B language</label>
+                  <select
+                    className="w-full appearance-none bg-surface-container-lowest border border-card-border rounded-lg px-3 py-2.5 text-sm font-bold text-on-surface outline-none focus:ring-2 focus:ring-primary focus:border-primary"
+                    value={profiles.b.languageCode}
+                    onChange={(e) => updateLanguage("b", e.target.value)}
+                  >
+                    {SCHEDULED_LANGUAGES.map((lang) => (
+                      <option key={lang.code} value={lang.code}>{lang.name} — {lang.nativeName}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="pt-2 border-t border-card-border">
+                  <button
+                    className="w-full min-h-10 items-center justify-center gap-2 rounded-full border border-card-border bg-transparent px-4 text-sm font-extrabold text-primary transition-colors hover:bg-surface-container-low hover:text-on-surface"
+                    onClick={swapLanguages}
+                    type="button"
+                  >
+                    <Icon name="swap_horiz" size={18} />
+                    <span>Swap languages</span>
+                  </button>
+                </div>
+              </div>
+              <div className="mt-6 flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowLanguageSettings(false)}
+                  className="min-h-10 flex-1 items-center justify-center gap-2 rounded-full border-0 bg-primary px-4 text-sm font-extrabold text-on-primary transition-all hover:-translate-y-0.5 hover:bg-primary-container"
+                >
+                  <span>Done</span>
+                </button>
+              </div>
+            </article>
+          </div>
+        </div>
+      )}
+
+      {showClearConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm px-4"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="clear-confirm-title"
+          aria-describedby="clear-confirm-desc"
+        >
+          <div className="w-full max-w-sm">
+            <article className="relative rounded-3xl border border-card-border bg-surface-container-lowest p-6 shadow-[0_25px_50px_rgba(0,0,0,0.3)] animate-scale-in">
+              <div className="mb-4 grid place-items-center">
+                <span className="flex size-14 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
+                  <Icon name="cancel" size={24} />
+                </span>
+              </div>
+              <div className="text-center">
+                <h3 id="clear-confirm-title" className="m-0 text-lg font-extrabold text-on-surface">
+                  Clear conversation?
+                </h3>
+                <p id="clear-confirm-desc" className="m-0 mt-2 text-sm text-on-surface-variant">
+                  This will remove all recorded turns, translations, and audio from the conversation history. This action cannot be undone.
+                </p>
+              </div>
+              <div className="mt-6 flex items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={cancelClearConversation}
+                  className="min-h-10 flex-1 items-center justify-center gap-2 rounded-full border border-card-border bg-transparent px-4 text-sm font-extrabold text-on-surface-variant transition-all hover:bg-surface-container hover:text-on-surface"
+                >
+                  <Icon name="close" size={18} />
+                  <span>Cancel</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmClearConversation}
+                  className="min-h-10 flex-1 items-center justify-center gap-2 rounded-full border-0 bg-error px-4 text-sm font-extrabold text-on-error transition-all hover:-translate-y-0.5 hover:bg-error-container"
+                >
+                  <Icon name="cancel" size={18} />
+                  <span>Clear all</span>
+                </button>
+              </div>
+            </article>
+          </div>
+        </div>
+      )}
+
+      <RegionalProfileCards
+        profiles={profiles}
+        onDialectChange={handleDialectChange}
+        onStyleChange={handleStyleChange}
+        onToggleSlang={handleToggleSlang}
+        conversationBusy={isProcessing}
+      />
     </div>
   );
 }
 
-function getConversationStatus(
-  activeSpeaker: SpeakerId | null,
-  processingSpeaker: SpeakerId | null,
-  speakerStates: Record<SpeakerId, SpeakerState>
-) {
-  if (activeSpeaker !== null) {
-    const label = activeSpeaker === "a" ? "Speaker 1" : "Speaker 2";
-    return { title: `${label} is listening`, description: "The other microphone waits until this voice turn is complete.", tone: "listening" as const };
-  }
-
-  if (processingSpeaker !== null) {
-    const state = speakerStates[processingSpeaker];
-    return {
-      title: state.processingStage === "recognizing" ? "Recognizing speech" : "Preparing translation",
-      description: "Sindhi Voice is moving this turn to the selected listener language.",
-      tone: "processing" as const,
-    };
-  }
-
-  if (speakerStates.a.status === "completed" || speakerStates.b.status === "completed") {
-    return { title: "Ready for the next turn", description: "The UI is ready to receive the next speaker while service results are connected.", tone: "ready" as const };
-  }
-
-  return { title: "Ready to start", description: "Tap either microphone. Only one person records at a time.", tone: "ready" as const };
-}
-
-function SpeakerMicrophonePanel({
-  isBlocked,
-  language,
-  listenerLanguage,
-  onLanguageChange,
-  onMicrophone,
-  onRetry,
-  speaker,
-  state,
+function ConversationMessage({
+  turn,
+  onPlayPause,
 }: {
-  isBlocked: boolean;
-  language: ScheduledLanguage;
-  listenerLanguage: ScheduledLanguage;
-  onLanguageChange: (languageCode: string) => void;
-  onMicrophone: () => void;
-  onRetry: () => void;
-  speaker: SpeakerId;
-  state: SpeakerState;
+  turn: ConversationTurn;
+  onPlayPause: (turnId: string) => void;
 }) {
-  const number = speaker === "a" ? 1 : 2;
-  const otherNumber = speaker === "a" ? 2 : 1;
-  const isRecording = state.status === "recording";
-  const isProcessing = state.status === "processing";
-  const isCompleted = state.status === "completed";
-  const isError = state.status === "error";
-  const isA = speaker === "a";
-  const isSelectorDisabled = isBlocked || isRecording || isProcessing;
-  const micClasses = isRecording
-    ? "bg-error text-white shadow-[0_0_0_10px_rgba(186,26,26,0.10),0_18px_32px_rgba(186,26,26,0.22)]"
-    : isA
-      ? "bg-primary text-on-primary shadow-[0_16px_30px_rgba(0,100,88,0.25)] hover:bg-primary-container"
-      : "bg-primary-container text-on-primary-container shadow-[0_16px_30px_rgba(8,127,112,0.23)] hover:bg-primary";
+  const isTelugu = turn.detectedLanguage === "te";
+  const isPlaying = turn.audioPlaybackState === "playing";
+  const progressPercent = turn.audioDuration > 0 ? (turn.audioProgress / turn.audioDuration) * 100 : 0;
 
   return (
-    <article className={`relative min-w-0 overflow-hidden rounded-3xl border p-5 shadow-[0_10px_28px_rgba(0,83,72,0.055)] transition-all duration-200 sm:p-7 ${
-      isRecording
-        ? "border-primary/60 bg-surface-container-low shadow-[0_16px_35px_rgba(0,100,88,0.17)]"
-        : isA
-          ? "border-card-border bg-gradient-to-br from-surface-container-lowest via-surface-container-lowest to-surface-container-low"
-          : "border-card-border bg-gradient-to-br from-surface-container-lowest via-surface-container-lowest to-surface-container"
-    }`}>
+    <article className={`rounded-xl border border-card-border bg-surface-container-lowest p-3 ${isTelugu ? "border-l-[3px] border-l-primary" : "border-l-[3px] border-l-primary-container"}`}>
+      <div className="flex items-center justify-between gap-3 text-[9px] font-extrabold text-primary">
+        <span className="inline-flex items-center gap-1.5">
+          <span className={`inline-flex items-center justify-center size-5 rounded-full ${isTelugu ? "bg-primary/10 text-primary" : "bg-primary-container/10 text-on-primary-container"}`}>
+            <Icon name="record_voice_over" size={12} />
+          </span>
+          <span>{isTelugu ? "Telugu → Hindi" : "Hindi → Telugu"}</span>
+        </span>
+        <time className="text-[8px] font-semibold text-on-surface-variant">{turn.timestamp} · {turn.latencyMs} ms</time>
+      </div>
+      {turn.isSimulated ? <p className="m-0 mt-2 rounded-lg bg-secondary-container/25 px-2.5 py-1.5 text-[9px] font-extrabold text-on-secondary-container">Simulated response · {turn.modeMessage}</p> : null}
+      {turn.status === "error" && (
+        <p className="m-0 mt-2 rounded-lg bg-error-container/25 px-2.5 py-1.5 text-[9px] font-extrabold text-on-error-container">Error · {turn.errorMessage}</p>
+      )}
+      {turn.status === "pending" && (
+        <p className="m-0 mt-2 rounded-lg bg-primary/10 px-2.5 py-1.5 text-[9px] font-extrabold text-primary">Processing…</p>
+      )}
+      <div className="mt-3 space-y-3">
+        <div className="rounded-lg bg-surface-container-lowest/75 p-2.5">
+          <span className="block text-[8px] font-extrabold uppercase tracking-[0.055em] text-primary">Original · {turn.sourceLanguage.name}</span>
+          <p className="m-0 mt-1 font-sans text-sm font-semibold leading-5 text-on-surface">{turn.sourceText || "—"}</p>
+        </div>
+        <div className="rounded-lg bg-surface-container-lowest/75 p-2.5">
+          <span className="block text-[8px] font-extrabold uppercase tracking-[0.055em] text-primary">Translated · {turn.targetLanguage.name}</span>
+          <p className="m-0 mt-1 font-sans text-sm font-semibold leading-5 text-on-surface">{turn.translatedText || "—"}</p>
+        </div>
+        {turn.audioBase64 && (
+          <div className="flex items-center gap-3">
+            <button
+              className="inline-flex items-center gap-1.5 rounded-full border-0 bg-surface-container-high px-2.5 py-2 text-[8px] font-extrabold text-primary transition-colors hover:bg-secondary-container disabled:cursor-not-allowed disabled:opacity-50"
+              onClick={() => onPlayPause(turn.id)}
+              type="button"
+            >
+              <Icon name={isPlaying ? "pause" : "volume_up"} size={16} />
+              {isPlaying ? "Playing…" : "Play translation"}
+            </button>
+            <div className="flex-1 min-w-0">
+              <div className="h-1.5 bg-surface-container-high rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-primary transition-all duration-75"
+                  style={{ width: `${progressPercent}%` }}
+                />
+              </div>
+              <div className="flex justify-between text-[7px] font-semibold text-on-surface-variant mt-0.5">
+                <span>{formatAudioTime(turn.audioProgress)}</span>
+                <span>{formatAudioTime(turn.audioDuration)}</span>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </article>
+  );
+}
+
+interface RegionalProfileCardsProps {
+  profiles: ProfileMap;
+  onDialectChange: (speaker: "a" | "b", dialect: string) => void;
+  onStyleChange: (speaker: "a" | "b", style: SpeakingStyle) => void;
+  onToggleSlang: (speaker: "a" | "b") => void;
+  conversationBusy: boolean;
+}
+
+function RegionalProfileCards({ profiles, onDialectChange, onStyleChange, onToggleSlang, conversationBusy }: RegionalProfileCardsProps) {
+  const speakerALanguage = findScheduledLanguage(profiles.a.languageCode);
+  const speakerBLanguage = findScheduledLanguage(profiles.b.languageCode);
+  const dialectOptionsA = dialectOptionsFor(profiles.a.languageCode);
+  const dialectOptionsB = dialectOptionsFor(profiles.b.languageCode);
+
+  return (
+    <section className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2" aria-label="Regional identity profiles">
+      <RegionalProfileCard
+        isBlocked={conversationBusy}
+        language={speakerALanguage}
+        profile={profiles.a}
+        dialectOptions={dialectOptionsA}
+        onDialectChange={(dialect) => onDialectChange("a", dialect)}
+        onStyleChange={(style) => onStyleChange("a", style)}
+        onToggleSlang={() => onToggleSlang("a")}
+        title="Speaker A Profile"
+      />
+      <RegionalProfileCard
+        isBlocked={conversationBusy}
+        language={speakerBLanguage}
+        profile={profiles.b}
+        dialectOptions={dialectOptionsB}
+        onDialectChange={(dialect) => onDialectChange("b", dialect)}
+        onStyleChange={(style) => onStyleChange("b", style)}
+        onToggleSlang={() => onToggleSlang("b")}
+        title="Speaker B Profile"
+      />
+    </section>
+  );
+}
+
+interface RegionalProfileCardProps {
+  isBlocked: boolean;
+  language: ScheduledLanguage;
+  profile: RegionalProfile;
+  dialectOptions: string[];
+  onDialectChange: (dialect: string) => void;
+  onStyleChange: (style: SpeakingStyle) => void;
+  onToggleSlang: () => void;
+  title: string;
+}
+
+function RegionalProfileCard({ isBlocked, language, profile, dialectOptions, onDialectChange, onStyleChange, onToggleSlang, title }: RegionalProfileCardProps) {
+  return (
+    <article className={`relative min-w-0 overflow-hidden rounded-3xl border p-5 shadow-[0_10px_28px_rgba(0,83,72,0.055)] transition-all duration-200 sm:p-7 ${isBlocked ? "opacity-60" : ""}`}>
       <div className="flex items-center justify-between gap-3">
-        <span className={`rounded-full px-2 py-1 text-[8px] font-extrabold uppercase tracking-[0.075em] ${isA ? "bg-surface-container-high text-primary" : "bg-secondary-container text-on-secondary-container"}`}>Speaker {number}</span>
-        <span className={`inline-flex items-center gap-1.5 text-right text-[8px] font-bold ${isRecording ? "text-primary" : "text-on-surface-variant"}`}>
-          <i className={`size-1.5 rounded-full ${isRecording ? "animate-pulse bg-secondary-fixed-dim shadow-[0_0_0_3px_rgba(112,249,219,0.14)]" : "bg-surface-container-high"}`} />
-          {statusCopy(state)}
+        <span className="rounded-full px-2 py-1 text-[8px] font-extrabold uppercase tracking-[0.075em] bg-surface-container-high text-primary">{title}</span>
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-primary/10 px-2 py-1 text-[8px] font-extrabold text-primary">
+          <Icon name="language" size={12} />
+          {language.name}
         </span>
       </div>
 
-      <div className="mt-5 flex items-start justify-between gap-3 max-[359px]:flex-col">
-        <div className="min-w-0">
-          <span className="block text-[9px] font-extrabold uppercase tracking-[0.085em] text-on-surface-variant">My spoken language</span>
-          <h2 className="m-0 mt-1 text-[26px] font-extrabold leading-none tracking-[-0.045em] text-on-surface">{language.name}</h2>
-          <p className="m-0 mt-1 font-sans text-sm font-bold text-primary">{language.nativeName}</p>
-        </div>
-        <label className="relative inline-flex h-9 w-[min(178px,48%)] shrink-0 items-center overflow-hidden rounded-lg border border-card-border bg-surface-container-lowest text-on-surface-variant max-[359px]:w-full">
-          <span className="sr-only">Select Speaker {number} language</span>
-          <select
-            className="h-full w-full appearance-none bg-transparent px-2.5 pr-8 text-[10px] font-bold text-on-surface outline-none disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={isSelectorDisabled}
-            onChange={(event) => onLanguageChange(event.target.value)}
-            value={language.code}
-          >
-            {SCHEDULED_LANGUAGES.map((option) => (
-              <option key={option.code} value={option.code}>{option.name} — {option.nativeName}</option>
+      <div className="mt-4 space-y-3">
+        <div className="rounded-xl bg-surface-container-lowest/75 p-3">
+          <span className="block text-[8px] font-extrabold uppercase tracking-[0.055em] text-primary">Selected dialect</span>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {dialectOptions.map((dialect) => (
+              <button
+                key={dialect}
+                type="button"
+                onClick={() => onDialectChange(dialect)}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[9px] font-extrabold transition-all ${profile.selectedDialect === dialect ? "bg-primary text-on-primary shadow-[0_0_0_2px_rgba(8,127,112,0.3)]" : "bg-surface-container-high text-on-surface-variant hover:bg-surface-container"}`}
+                disabled={isBlocked}
+              >
+                {profile.selectedDialect === dialect && <Icon name="check" size={12} />}
+                {dialect}
+              </button>
             ))}
-          </select>
-          <Icon className="pointer-events-none absolute right-2 text-on-surface-variant" name="arrow_downward" size={16} />
-        </label>
-      </div>
+          </div>
+          {profile.dialectManuallySet && (
+            <p className="m-0 mt-2 text-[9px] font-medium leading-4 text-primary">Manually selected · overrides location suggestions</p>
+          )}
+        </div>
 
-      <div className="mt-4 inline-flex max-w-full items-center gap-1.5 truncate rounded-full bg-surface-container-lowest/70 px-2.5 py-1.5 text-[9px] font-semibold text-on-surface-variant">
-        <span aria-hidden="true" className="text-sm leading-none text-primary">⌖</span>
-        <span className="truncate"><strong className="font-extrabold text-on-surface">Regional context:</strong> {language.contextLocation}</span>
-      </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="rounded-xl bg-surface-container-lowest/75 p-3">
+            <span className="block text-[8px] font-extrabold uppercase tracking-[0.055em] text-primary">Speaking style</span>
+            <div className="mt-2 flex gap-2 flex-wrap">
+              {["casual", "neutral", "formal"].map((style) => (
+                <button
+                  key={style}
+                  type="button"
+                  onClick={() => onStyleChange(style as SpeakingStyle)}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[9px] font-extrabold transition-all ${profile.speakingStyle === style ? "bg-primary text-on-primary shadow-[0_0_0_2px_rgba(8,127,112,0.3)]" : "bg-surface-container-high text-on-surface-variant hover:bg-surface-container"}`}
+                  disabled={isBlocked}
+                >
+                  {profile.speakingStyle === style && <Icon name="check" size={12} />}
+                  {style.charAt(0).toUpperCase() + style.slice(1)}
+                </button>
+              ))}
+            </div>
+          </div>
 
-      <div className="relative flex min-h-56 flex-col items-center justify-center overflow-hidden">
-        {isRecording ? <PanelWaveform speaker={speaker} /> : null}
-        <button
-          aria-label={isRecording ? `Stop recording Speaker ${number}` : `Start recording Speaker ${number} in ${language.name}`}
-          aria-pressed={isRecording}
-          className={`relative z-10 grid size-30 place-items-center rounded-full border-0 transition-all duration-200 hover:-translate-y-1 hover:scale-[1.025] disabled:cursor-not-allowed disabled:opacity-50 sm:size-32 ${micClasses}`}
-          disabled={isBlocked || isProcessing}
-          onClick={onMicrophone}
-          type="button"
-        >
-          <Icon name="mic" size={42} />
-          {isRecording ? <span aria-hidden="true" className="absolute -inset-4 -z-10 animate-ping rounded-full border border-error/40" /> : null}
-        </button>
-        <p className={`absolute bottom-4 z-10 m-0 text-center text-[10px] font-bold ${isRecording ? "text-error" : "text-on-surface-variant"}`}>
-          {isBlocked
-            ? `Speaker ${otherNumber} has the floor`
-            : isRecording
-              ? "Tap to stop recording"
-              : isProcessing
-                ? state.processingStage === "recognizing" ? "Recognizing speech…" : "Translating…"
-                : `Tap to speak ${language.name}`}
-        </p>
-      </div>
-
-      {isProcessing ? (
-        <div className="flex items-center gap-3 rounded-xl bg-surface-container-low p-3" aria-live="polite">
-          <span aria-hidden="true" className="size-5 shrink-0 animate-spin rounded-full border-2 border-primary/20 border-t-primary" />
-          <div>
-            <strong className="block text-[10px] font-extrabold text-on-surface">{state.processingStage === "recognizing" ? "Recognizing speech…" : "Translating naturally…"}</strong>
-            <p className="m-0 mt-0.5 text-[9px] font-medium leading-4 text-on-surface-variant">{state.processingStage === "recognizing" ? "Keeping the speaker’s language and context intact." : `Preparing delivery for Speaker ${otherNumber} in ${listenerLanguage.name}.`}</p>
+          <div className="rounded-xl bg-surface-container-lowest/75 p-3">
+            <span className="block text-[8px] font-extrabold uppercase tracking-[0.055em] text-primary">Regional expressions</span>
+            <div className="mt-2 flex items-center gap-3">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="radio"
+                  name={`regional-expr-${title}`}
+                  checked={profile.regionalSlang}
+                  onChange={onToggleSlang}
+                  className="sr-only peer"
+                  disabled={isBlocked}
+                />
+                <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[9px] font-extrabold transition-all ${profile.regionalSlang ? "bg-primary text-on-primary" : "bg-surface-container-high text-on-surface-variant hover:bg-surface-container"}`}>
+                  <Icon name={profile.regionalSlang ? "check" : "cancel"} size={12} />
+                  Enabled
+                </span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="radio"
+                  name={`regional-expr-${title}`}
+                  checked={!profile.regionalSlang}
+                  onChange={onToggleSlang}
+                  className="sr-only peer"
+                  disabled={isBlocked}
+                />
+                <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[9px] font-extrabold transition-all ${!profile.regionalSlang ? "bg-error text-on-error" : "bg-surface-container-high text-on-surface-variant hover:bg-surface-container"}`}>
+                  <Icon name={!profile.regionalSlang ? "check" : "cancel"} size={12} />
+                  Disabled
+                </span>
+              </label>
+            </div>
           </div>
         </div>
-      ) : null}
 
-      {isCompleted ? (
-        <div className="grid gap-2 rounded-xl bg-surface-container p-3">
-          <ResultPlaceholder label="Recognized speech" text="Transcript will appear after speech recognition is connected." />
-          <ResultPlaceholder label={`Delivery for Speaker ${otherNumber} · ${listenerLanguage.name}`} text="Translated text and natural playback will appear after translation is connected." />
-          <button className="inline-flex w-fit items-center gap-1.5 rounded-full border-0 bg-surface-container-lowest px-2.5 py-1.5 text-[8px] font-bold text-on-surface-variant" disabled type="button">
-            <Icon name="volume_up" size={15} /> Audio playback connects with backend
-          </button>
-        </div>
-      ) : null}
-
-      {isError ? (
-        <div className="flex items-center justify-between gap-3 rounded-xl bg-error-container p-3" role="alert">
-          <div>
-            <strong className="block text-[10px] font-extrabold text-on-error-container">Let’s try that again.</strong>
-            <p className="m-0 mt-0.5 text-[9px] font-medium text-on-error-container">Check the microphone and speak once more.</p>
+        {profile.currentRegion && (
+          <div className="rounded-xl bg-surface-container-highest/50 p-3 border border-primary/10">
+            <span className="block text-[8px] font-extrabold uppercase tracking-[0.055em] text-primary">Location context</span>
+            <p className="m-0 mt-1 font-sans text-sm font-semibold leading-5 text-on-surface">{profile.currentRegion}</p>
+            <p className="m-0 mt-0.5 text-[9px] font-medium leading-4 text-on-surface-variant">Suggested: {profile.suggestedDialect}</p>
           </div>
-          <button className="rounded-full border-0 bg-error px-2.5 py-1.5 text-[8px] font-extrabold text-white" onClick={onRetry} type="button">Retry</button>
-        </div>
-      ) : null}
-
-      {!isProcessing && !isCompleted && !isError ? (
-        <p className="mb-0 mt-2 text-center text-[9px] font-semibold leading-4 text-on-surface-variant">Speaker {otherNumber} will hear this turn naturally in {listenerLanguage.name}.</p>
-      ) : null}
-    </article>
-  );
-}
-
-function PanelWaveform({ speaker }: { speaker: SpeakerId }) {
-  const tone = speaker === "a" ? "bg-primary" : "bg-primary-container";
-
-  return (
-    <div aria-hidden="true" className="pointer-events-none absolute inset-x-4 top-5 flex h-40 items-center justify-center gap-1.5 opacity-45">
-      {WAVEFORM_HEIGHTS.map((height, index) => (
-        <i className={`block w-1 rounded-full animate-[sv-wave-pulse_760ms_ease-in-out_infinite_alternate] ${tone}`} key={`${height}-${index}`} style={{ height, animationDelay: `${index * 55}ms` }} />
-      ))}
-    </div>
-  );
-}
-
-function ResultPlaceholder({ label, text }: { label: string; text: string }) {
-  return (
-    <div className="rounded-lg bg-surface-container-lowest/75 p-2.5">
-      <span className="block text-[8px] font-extrabold uppercase tracking-[0.055em] text-primary">{label}</span>
-      <p className="m-0 mt-1 text-[9px] font-semibold leading-4 text-on-surface-variant">{text}</p>
-    </div>
-  );
-}
-
-function TranscriptEntryCard({ entry }: { entry: TranscriptEntry }) {
-  const speakerNumber = entry.speaker === "a" ? 1 : 2;
-
-  return (
-    <article className={`rounded-xl border border-card-border bg-surface-container-lowest p-3 ${entry.speaker === "a" ? "border-l-[3px] border-l-primary" : "border-l-[3px] border-l-primary-container"}`}>
-      <div className="flex items-center justify-between gap-3 text-[9px] font-extrabold text-primary">
-        <span>Speaker {speakerNumber} · {entry.originalLanguage.name}</span>
-        <time className="text-[8px] font-semibold text-on-surface-variant">{entry.timestamp}</time>
-      </div>
-      <div className="mt-3 grid items-end gap-3 md:grid-cols-[1fr_1fr_auto]">
-        <TranscriptText label="Original" text={entry.originalText} />
-        <TranscriptText label={`Translated · ${entry.translatedLanguage.name}`} text={entry.translatedText} />
-        <button className="inline-flex w-fit items-center gap-1.5 rounded-full border-0 bg-surface-container-high px-2.5 py-2 text-[8px] font-extrabold text-primary" type="button">
-          <Icon name="volume_up" size={16} /> Play translation
-        </button>
+        )}
       </div>
     </article>
-  );
-}
-
-function TranscriptText({ label, text }: { label: string; text: string }) {
-  return (
-    <div>
-      <small className="block text-[8px] font-extrabold uppercase tracking-[0.06em] text-on-surface-variant">{label}</small>
-      <p className="m-0 mt-1 font-sans text-sm font-semibold leading-5 text-on-surface">{text}</p>
-    </div>
   );
 }

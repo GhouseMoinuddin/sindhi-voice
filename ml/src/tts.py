@@ -1,6 +1,6 @@
 """
 tts.py — Stage 3: Text-to-Speech (Neural, Indian voices)
-==========================================================
+========================================================
 synthesize_speech(text, language, voice_name) -> dict
 
 Uses Microsoft Edge-TTS (via the ``edge-tts`` Python package) to call
@@ -32,7 +32,9 @@ from typing import Optional
 import edge_tts
 
 from .config import NEURAL_VOICE_MAP, DEFAULT_VOICE, SUPPORTED_LANGUAGES
+from .logging_config import get_logger, log_model_call, get_current_request_id
 
+logger = get_logger("TTS")
 
 # ---------------------------------------------------------------------------
 # SSML-compatible rate & pitch tuning per voice style
@@ -97,6 +99,8 @@ def synthesize_speech(
     ------
     ValueError — if text is empty.
     """
+    request_id = get_current_request_id()
+
     if not text or not text.strip():
         raise ValueError("text must not be empty.")
 
@@ -107,6 +111,14 @@ def synthesize_speech(
         voice = NEURAL_VOICE_MAP.get(language, DEFAULT_VOICE)
 
     t0 = time.perf_counter()
+
+    logger.debug(
+        "TTS request | voice=%s language=%s text_len=%d req_id=%s",
+        voice,
+        language,
+        len(text),
+        request_id,
+    )
 
     try:
         # Run async synthesis in a synchronous context
@@ -120,23 +132,40 @@ def synthesize_speech(
             audio_bytes = asyncio.run(_async_synthesize(text, voice))
 
         duration_ms = int((time.perf_counter() - t0) * 1000)
+        audio_size = len(audio_bytes)
+
+        log_model_call(logger, f"edge-tts:{voice}", "synthesize", duration_ms, request_id, success=True)
+
+        logger.info(
+            "TTS completed | voice=%s audio_size=%d duration=%dms req_id=%s",
+            voice,
+            audio_size,
+            duration_ms,
+            request_id,
+        )
 
         return {
             "audio_bytes": audio_bytes,
             "voice": voice,
             "language": language,
             "duration_ms": duration_ms,
-            "size_bytes": len(audio_bytes),
+            "size_bytes": audio_size,
             "error": None,
         }
 
     except Exception as exc:  # noqa: BLE001
         duration_ms = int((time.perf_counter() - t0) * 1000)
+        error_msg = str(exc)
+
+        log_model_call(logger, f"edge-tts:{voice}", "synthesize", duration_ms, request_id, success=False, error=error_msg)
+
+        logger.error("TTS failed | error=%s duration=%dms req_id=%s", error_msg, duration_ms, request_id)
+
         return {
             "audio_bytes": b"",
             "voice": voice,
             "language": language,
             "duration_ms": duration_ms,
             "size_bytes": 0,
-            "error": str(exc),
+            "error": error_msg,
         }

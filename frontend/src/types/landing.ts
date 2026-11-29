@@ -9,6 +9,7 @@ export type IconName =
   | "arrow_downward"
   | "sync_alt"
   | "volume_up"
+  | "pause"
   | "swap_horiz"
   | "speed"
   | "play_arrow"
@@ -30,7 +31,23 @@ export type IconName =
   | "person"
   | "menu"
   | "close"
-  | "refresh";
+  | "refresh"
+  | "location_on"
+  | "edit"
+  | "arrow_back"
+  | "content_paste"
+  | "login"
+  | "add"
+  | "logout"
+  | "wifi"
+  | "person_add"
+  | "devices"
+  | "phone_android"
+  | "check"
+  | "language"
+  | "content_copy"
+  | "tune"
+  | "home";
 
 export interface NavItem {
   label: string;

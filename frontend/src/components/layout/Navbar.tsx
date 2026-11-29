@@ -5,18 +5,25 @@ import { BrandLogo, Icon } from "../ui/Icons";
 
 interface NavbarProps {
   activeSection: string;
-  onOpenWorkspace: () => void;
   onSelectSection: (sectionId: string) => void;
+  onLogoClick: () => void;
   resolvedScheme: ResolvedColorScheme;
   onToggleTheme: () => void;
+  onOpenWorkspace: () => void;
+  isLandingPage: boolean;
 }
+
+const LANDING_NAV_ITEMS = NAV_ITEMS.slice(0, 4);
+const WORKSPACE_ITEM = NAV_ITEMS[4];
 
 export function Navbar({
   activeSection,
-  onOpenWorkspace,
+  onLogoClick,
   onSelectSection,
   resolvedScheme,
   onToggleTheme,
+  onOpenWorkspace,
+  isLandingPage,
 }: NavbarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -28,10 +35,11 @@ export function Navbar({
   return (
     <header className="fixed top-0 inset-x-0 z-50 glass-navbar border-b border-white/70 dark:border-[#293234] shadow-[inset_0_1px_0_rgba(255,255,255,0.8),0_8px_32px_-12px_rgba(0,100,88,0.12)] dark:shadow-[inset_0_1px_0_rgba(71,160,148,0.14),0_10px_36px_-12px_rgba(1,0,9,0.85)]">
       <div className="min-h-20 max-w-7xl mx-auto px-5 sm:px-6 lg:px-12 flex items-center justify-between gap-4">
-        <a
-          className="inline-flex items-center gap-3.5 py-1 rounded-lg text-inherit no-underline"
-          href="#platform"
-          onClick={() => handleNavClick("platform")}
+        <button
+          className="inline-flex items-center gap-3.5 py-1 rounded-lg text-inherit no-underline bg-transparent border-0 p-0"
+          onClick={onLogoClick}
+          type="button"
+          aria-label="Go to landing page"
         >
           <span className="size-9 shrink-0 grid place-items-center">
             <BrandLogo size={34} />
@@ -44,37 +52,35 @@ export function Navbar({
               Multilingual AI
             </span>
           </span>
-        </a>
+        </button>
 
         <nav
           aria-label="Primary"
           className="hidden lg:flex items-center p-1.5 rounded-full bg-white/45 dark:bg-[#17181A]/75 backdrop-blur-md border border-white/75 dark:border-[#293234] shadow-[inset_0_1px_0_rgba(255,255,255,0.75)] dark:shadow-[inset_0_1px_0_rgba(71,160,148,0.08)]"
         >
           <ul className="flex items-center gap-1 list-none m-0 p-0">
-            {NAV_ITEMS.map((item) => {
-              const isActive = activeSection === item.id;
+            {LANDING_NAV_ITEMS.map((item) => {
+              const isActive = isLandingPage && activeSection === item.id;
               return (
                 <li key={item.id}>
-                  <a
+                  <button
                     aria-current={isActive ? "page" : undefined}
-                    className={`inline-flex items-center px-4 py-2 rounded-full text-[13.5px] tracking-[0.015em] no-underline transition-all duration-200 ${
+                    aria-label={`Navigate to ${item.label} section`}
+                    className={`inline-flex items-center px-4 py-2 rounded-full text-[13.5px] tracking-[0.015em] no-underline transition-all duration-200 relative overflow-hidden ${
                       isActive
                         ? "bg-white/90 dark:bg-[#003031] text-primary font-bold shadow-[0_2px_10px_rgba(0,100,88,0.08)] dark:border dark:border-[#47A094]/30"
-                        : "text-on-surface-variant font-semibold hover:text-on-surface hover:bg-white/55 dark:hover:bg-[#17181A]"
+                        : "text-on-surface-variant font-semibold hover:bg-white/80 dark:hover:bg-[#003031]/50 hover:text-primary hover:font-bold hover:shadow-[0_2px_10px_rgba(0,100,88,0.08)] dark:hover:border dark:hover:border-[#47A094]/30"
                     }`}
-                    href={item.href}
-                    onClick={(event) => {
-                      if (item.id === "workspace") {
-                        event.preventDefault();
-                        setMobileMenuOpen(false);
-                        onOpenWorkspace();
-                        return;
-                      }
-                      handleNavClick(item.id);
-                    }}
+                    onClick={() => handleNavClick(item.id)}
                   >
-                    {item.label}
-                  </a>
+                    <span className="relative z-10">{item.label}</span>
+                    {isActive && (
+                      <span
+                        className="absolute inset-0 bg-primary/10 dark:bg-[#47A094]/20 transition-opacity duration-200"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
                 </li>
               );
             })}
@@ -101,7 +107,7 @@ export function Navbar({
 
           <a
             className="hidden sm:inline-flex items-center justify-center min-h-10 px-5 py-2.5 rounded-full bg-primary-container/95 dark:bg-[#095D54] backdrop-blur-md text-on-primary-container dark:text-[#F5F7F6] text-[14px] font-semibold tracking-[0.015em] no-underline shadow-[0_8px_28px_-6px_rgba(8,127,112,0.34)] dark:shadow-[0_8px_24px_-6px_rgba(53,141,130,0.35)] hover:bg-primary dark:hover:bg-[#358D82] hover:text-on-primary dark:hover:text-[#010009] active:scale-[0.98] transition-all duration-200"
-            href="#conversation-workspace"
+            href="#mode-selection"
             onClick={(event) => {
               event.preventDefault();
               onOpenWorkspace();
@@ -130,16 +136,16 @@ export function Navbar({
         </div>
       </div>
 
-      {mobileMenuOpen && (
+      {mobileMenuOpen && isLandingPage && (
         <nav
           aria-label="Mobile"
           className="lg:hidden border-t border-white/60 dark:border-[#293234] bg-white/85 dark:bg-[#0F0E13]/92 backdrop-blur-2xl backdrop-saturate-150 px-5 py-4 flex flex-col gap-1.5 shadow-lg"
           id="mobile-primary-nav"
         >
-          {NAV_ITEMS.map((item) => {
-            const isActive = activeSection === item.id;
+          {LANDING_NAV_ITEMS.map((item) => {
+            const isActive = isLandingPage && activeSection === item.id;
             return (
-              <a
+              <button
                 key={item.id}
                 aria-current={isActive ? "page" : undefined}
                 className={`flex items-center justify-between px-3.5 py-2.5 rounded-xl text-[14px] font-semibold no-underline transition-colors ${
@@ -147,22 +153,23 @@ export function Navbar({
                     ? "bg-primary/10 dark:bg-[#003031] text-primary font-bold"
                     : "text-on-surface hover:bg-surface-container/70 dark:hover:bg-[#17181A] hover:text-primary"
                 }`}
-                href={item.href}
-                onClick={(event) => {
-                  if (item.id === "workspace") {
-                    event.preventDefault();
-                    setMobileMenuOpen(false);
-                    onOpenWorkspace();
-                    return;
-                  }
-                  handleNavClick(item.id);
-                }}
+                onClick={() => handleNavClick(item.id)}
               >
                 <span>{item.label}</span>
-                <Icon name="east" size={16} />
-              </a>
+                {isActive && <Icon name="check" size={16} className="text-primary" />}
+              </button>
             );
           })}
+          <button
+            className="flex items-center justify-between px-3.5 py-2.5 rounded-xl text-[14px] font-semibold no-underline transition-colors text-on-surface hover:bg-surface-container/70 dark:hover:bg-[#17181A] hover:text-primary mt-2"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              onOpenWorkspace();
+            }}
+          >
+            <span>{WORKSPACE_ITEM.label}</span>
+            <Icon name="east" size={16} />
+          </button>
         </nav>
       )}
     </header>

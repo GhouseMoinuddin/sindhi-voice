@@ -276,5 +276,124 @@ export function Icon({ name, size = 20, className }: IconProps) {
           <path d="M18 6 6 18" />
         </svg>
       );
+    case "arrow_back":
+      return (
+        <svg {...common}>
+          <path d="M19 12H5" />
+          <path d="m12 19-7-7 7-7" />
+        </svg>
+      );
+    case "content_paste":
+      return (
+        <svg {...common}>
+          <rect x="9" y="9" width="13" height="13" rx="2" />
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+        </svg>
+      );
+    case "login":
+      return (
+        <svg {...common}>
+          <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+          <path d="M10 17 15 12 10 7" />
+          <path d="M15 12H3" />
+        </svg>
+      );
+    case "add":
+      return (
+        <svg {...common}>
+          <path d="M12 5v14" />
+          <path d="M5 12h14" />
+        </svg>
+      );
+    case "logout":
+      return (
+        <svg {...common}>
+          <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+          <path d="M16 17 21 12 16 7" />
+          <path d="M21 12H9" />
+        </svg>
+      );
+    case "wifi":
+      return (
+        <svg {...common}>
+          <path d="M5 13a10 10 0 0 1 14 0" />
+          <path d="M8.5 13a6.5 6.5 0 0 1 7 0" />
+          <path d="M12 13a2.5 2.5 0 0 1 0 5" />
+        </svg>
+      );
+    case "person_add":
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="8.5" r="3.5" />
+          <path d="M5.5 20a6.5 6.5 0 0 1 13 0" />
+          <path d="M19 14v2a2 2 0 0 1-2 2h-2" />
+          <path d="M21 14v2" />
+        </svg>
+      );
+    case "devices":
+      return (
+        <svg {...common}>
+          <rect x="4" y="4" width="8" height="14" rx="2" />
+          <rect x="12" y="9" width="8" height="9" rx="1.5" />
+          <path d="M8 18h8" />
+          <path d="M12 18h8" />
+        </svg>
+      );
+    case "phone_android":
+      return (
+        <svg {...common}>
+          <rect x="5" y="2" width="14" height="20" rx="2" />
+          <path d="M12 18h.01" />
+        </svg>
+      );
+    case "location_on":
+      return (
+        <svg {...common}>
+          <path d="M12 21s6-5.2 6-10a6 6 0 1 0-12 0c0 4.8 6 10 6 10Z" />
+          <circle cx="12" cy="11" r="2.4" />
+        </svg>
+      );
+    case "edit":
+      return (
+        <svg {...common}>
+          <path d="M4 20h4l10-10-4-4L4 16v4Z" />
+          <path d="m13.5 6.5 4 4" />
+        </svg>
+      );
+    case "check":
+      return (
+        <svg {...common}>
+          <path d="M20 6 9 17l-5-5" />
+        </svg>
+      );
+    case "language":
+      return (
+        <svg {...common}>
+          <path d="M12 5a3 3 0 0 1 3 3 3 3 0 0 1-3 3 3 3 0 0 1-3-3 3 3 0 0 1 3-3Z" />
+          <path d="M4.5 19.5 10 14 5.5 9.5 10 14 14.5 9.5 20 14 15.5 9.5 11 14" />
+        </svg>
+      );
+    case "content_copy":
+      return (
+        <svg {...common}>
+          <rect x="9" y="9" width="13" height="13" rx="2" />
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+        </svg>
+      );
+    case "tune":
+      return (
+        <svg {...common}>
+          <path d="M12 3v10.5" />
+          <path d="M16 3v5.5" />
+          <path d="M8 3v13.5" />
+          <path d="M4 15.5h16" />
+        </svg>
+      );
+    case "home":
+      return (
+        <svg {...common}>
+          <path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z" />
+        </svg>
+      );
   }
 }

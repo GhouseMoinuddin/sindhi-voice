@@ -44,6 +44,9 @@ from typing import Optional
 from .asr import transcribe_audio
 from .translator import translate_text
 from .tts import synthesize_speech
+from .logging_config import get_logger, log_pipeline_stage, get_current_request_id
+
+logger = get_logger("PIPELINE")
 
 
 def process_conversation(
@@ -53,6 +56,9 @@ def process_conversation(
     dialect_hint: Optional[str] = None,
     filename: str = "audio.webm",
     voice_name: Optional[str] = None,
+    source_dialect: Optional[str] = None,
+    speaking_style: str = "neutral",
+    regional_slang: bool = True,
 ) -> dict:
     """
     Run the complete Sindhi Voice ML pipeline on a single audio utterance.
@@ -76,7 +82,24 @@ def process_conversation(
     -------
     dict — see module docstring for full schema.
     """
+    request_id = get_current_request_id()
     pipeline_start = time.perf_counter()
+
+    effective_dialect = (source_dialect or dialect_hint or "").strip() or None
+    normalized_style = (speaking_style or "neutral").strip().lower()
+    if normalized_style not in {"casual", "neutral", "formal"}:
+        normalized_style = "neutral"
+
+    logger.info(
+        "Pipeline started | source=%s target=%s dialect=%s style=%s slang=%s audio_size=%d req_id=%s",
+        source_lang,
+        target_lang,
+        effective_dialect or "none",
+        normalized_style,
+        regional_slang,
+        len(audio_bytes),
+        request_id,
+    )
 
     result: dict = {
         "transcript": "",
@@ -106,22 +129,28 @@ def process_conversation(
         audio_bytes=audio_bytes,
         language_hint=source_lang,
         filename=filename,
+        dialect_hint=effective_dialect,
     )
     result["asr_ms"] = asr_result["duration_ms"]
 
     if asr_result["error"]:
         result["error"] = f"[ASR] {asr_result['error']}"
         result["total_ms"] = int((time.perf_counter() - pipeline_start) * 1000)
+        log_pipeline_stage(logger, "ASR", "FAILED", asr_result["duration_ms"], request_id, f"error={asr_result['error']}")
+        logger.error("Pipeline failed at ASR | error=%s req_id=%s", asr_result["error"], request_id)
         return result
 
     transcript = asr_result["transcript"]
     if not transcript:
         result["error"] = "[ASR] Empty transcript — no speech detected."
         result["total_ms"] = int((time.perf_counter() - pipeline_start) * 1000)
+        log_pipeline_stage(logger, "ASR", "EMPTY", asr_result["duration_ms"], request_id)
+        logger.warning("Pipeline failed: empty transcript | req_id=%s", request_id)
         return result
 
     result["transcript"] = transcript
     result["stages"]["asr"] = True
+    log_pipeline_stage(logger, "ASR", "COMPLETED", asr_result["duration_ms"], request_id, f"transcript_len={len(transcript)}")
 
     # ------------------------------------------------------------------
     # Stage 2 — Dialect-Aware Translation
@@ -130,23 +159,30 @@ def process_conversation(
         text=transcript,
         source_lang=source_lang,
         target_lang=target_lang,
-        dialect_hint=dialect_hint,
+        dialect_hint=effective_dialect,
+        speaking_style=normalized_style,
+        regional_slang=regional_slang,
     )
     result["translation_ms"] = trans_result["duration_ms"]
 
     if trans_result["error"]:
         result["error"] = f"[Translation] {trans_result['error']}"
         result["total_ms"] = int((time.perf_counter() - pipeline_start) * 1000)
+        log_pipeline_stage(logger, "TRANSLATION", "FAILED", trans_result["duration_ms"], request_id, f"error={trans_result['error']}")
+        logger.error("Pipeline failed at Translation | error=%s req_id=%s", trans_result["error"], request_id)
         return result
 
     translated_text = trans_result["translated_text"]
     if not translated_text:
         result["error"] = "[Translation] Empty translation returned."
         result["total_ms"] = int((time.perf_counter() - pipeline_start) * 1000)
+        log_pipeline_stage(logger, "TRANSLATION", "EMPTY", trans_result["duration_ms"], request_id)
+        logger.warning("Pipeline failed: empty translation | req_id=%s", request_id)
         return result
 
     result["translated_text"] = translated_text
     result["stages"]["translation"] = True
+    log_pipeline_stage(logger, "TRANSLATION", "COMPLETED", trans_result["duration_ms"], request_id, f"translated_len={len(translated_text)}")
 
     # ------------------------------------------------------------------
     # Stage 3 — Neural Text-to-Speech
@@ -162,16 +198,29 @@ def process_conversation(
     if tts_result["error"]:
         result["error"] = f"[TTS] {tts_result['error']}"
         result["total_ms"] = int((time.perf_counter() - pipeline_start) * 1000)
+        log_pipeline_stage(logger, "TTS", "FAILED", tts_result["duration_ms"], request_id, f"error={tts_result['error']}")
+        logger.error("Pipeline failed at TTS | error=%s req_id=%s", tts_result["error"], request_id)
         return result
 
     audio = tts_result["audio_bytes"]
     result["audio_bytes"] = audio
     result["audio_base64"] = base64.b64encode(audio).decode("utf-8")
     result["stages"]["tts"] = True
+    log_pipeline_stage(logger, "TTS", "COMPLETED", tts_result["duration_ms"], request_id, f"audio_size={len(audio)} voice={tts_result['voice']}")
 
     # ------------------------------------------------------------------
     # Finalise
     # ------------------------------------------------------------------
     result["total_ms"] = int((time.perf_counter() - pipeline_start) * 1000)
     result["success"] = True
+
+    logger.info(
+        "Pipeline completed | total=%dms asr=%dms translation=%dms tts=%dms req_id=%s",
+        result["total_ms"],
+        result["asr_ms"],
+        result["translation_ms"],
+        result["tts_ms"],
+        request_id,
+    )
+
     return result

@@ -1,9 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { NAV_ITEMS } from "../data/landingData";
 import type { Language } from "../services/languageService";
-import type { ResolvedColorScheme } from "../types/landing";
 import { Footer } from "../components/layout/Footer";
-import { Navbar } from "../components/layout/Navbar";
 import { ComparisonSection } from "../components/sections/ComparisonSection";
 import { CtaSection } from "../components/sections/CtaSection";
 import { HeroSection } from "../components/sections/HeroSection";
@@ -17,9 +15,7 @@ interface LandingPageProps {
   loading: boolean;
   error: string;
   onRetryLanguages: () => Promise<void>;
-  onOpenWorkspace: () => void;
-  resolvedScheme: ResolvedColorScheme;
-  onToggleTheme: () => void;
+  onSelectSection: (sectionId: string) => void;
 }
 
 export function LandingPage({
@@ -27,16 +23,12 @@ export function LandingPage({
   loading,
   error,
   onRetryLanguages,
-  onOpenWorkspace,
-  resolvedScheme,
-  onToggleTheme,
+  onSelectSection,
 }: LandingPageProps) {
-  const [activeSection, setActiveSection] = useState("platform");
-
   useEffect(() => {
     if (typeof IntersectionObserver === "undefined") return;
 
-    const observedIds = NAV_ITEMS.map((item) => item.id);
+    const observedIds = NAV_ITEMS.slice(0, 4).map((item) => item.id);
     const elements = observedIds
       .map((id) => document.getElementById(id))
       .filter((el): el is HTMLElement => el !== null);
@@ -47,7 +39,7 @@ export function LandingPage({
       (entries) => {
         const visible = entries.find((entry) => entry.isIntersecting);
         if (visible?.target.id) {
-          setActiveSection(visible.target.id);
+          onSelectSection(visible.target.id);
         }
       },
       { rootMargin: "-25% 0px -60% 0px", threshold: 0 }
@@ -55,7 +47,7 @@ export function LandingPage({
 
     elements.forEach((el) => observer.observe(el));
     return () => observer.disconnect();
-  }, []);
+  }, [onSelectSection]);
 
   return (
     <div className="bg-surface text-on-surface min-h-dvh relative flex flex-col overflow-x-clip">
@@ -72,16 +64,8 @@ export function LandingPage({
         <div className="absolute top-[40%] -right-[15%] size-[600px] bg-primary-fixed/20 dark:bg-[#003031]/45 rounded-full blur-[160px]" />
       </div>
 
-      <Navbar
-        activeSection={activeSection}
-        onOpenWorkspace={onOpenWorkspace}
-        onSelectSection={setActiveSection}
-        resolvedScheme={resolvedScheme}
-        onToggleTheme={onToggleTheme}
-      />
-
       <main className="w-full pt-20 relative z-10 flex-1" id="main-content" tabIndex={-1}>
-        <HeroSection onOpenWorkspace={onOpenWorkspace} />
+        <HeroSection />
         <LiveSandboxSection />
         <HowItWorksSection />
         <ScenariosSection />
@@ -92,7 +76,7 @@ export function LandingPage({
           loading={loading}
           onRetry={onRetryLanguages}
         />
-        <CtaSection onOpenWorkspace={onOpenWorkspace} />
+        <CtaSection />
       </main>
 
       <Footer />

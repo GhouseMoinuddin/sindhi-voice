@@ -14,7 +14,7 @@ export function Footer() {
               </span>
             </div>
             <p className="text-[13px] leading-[1.65] text-on-surface-variant m-0">
-              Frontier neural intelligence tailored for Sindhi and regional Indian linguistic synthesis.
+              An AI-powered, voice-first translator that helps people communicate naturally across Indian languages.
             </p>
           </div>
 
@@ -42,7 +42,7 @@ export function Footer() {
         <div className="pt-8 border-t border-surface-container flex flex-col sm:flex-row items-center justify-between gap-4 text-[13px] text-on-surface-variant">
           <p className="m-0">© 2026 Sindhi Voice. All rights reserved.</p>
           <span className="text-[10px] font-bold tracking-[0.08em] uppercase text-secondary">
-            v1.0 Active
+            Prototype · v1.0
           </span>
         </div>
       </div>

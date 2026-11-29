@@ -11,7 +11,7 @@ interface LanguagesResponse {
 
 export const getLanguages = async (): Promise<Language[]> => {
   const response = await api.get<LanguagesResponse>(
-    "/api/v1/languages"
+    "/api/v1/languages/"
   );
 
   return response.data.languages;

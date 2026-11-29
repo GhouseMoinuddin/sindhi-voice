@@ -1,6 +1,6 @@
 """
 asr.py — Stage 1: Automatic Speech Recognition
-================================================
+==============================================
 transcribe_audio(audio_bytes, language_hint, filename) -> dict
 
 Sends audio to Groq's hosted Whisper-large-v3 endpoint.  Returns a
@@ -34,6 +34,9 @@ from .config import (
     WHISPER_LANGUAGE_HINTS,
     MAX_AUDIO_BYTES,
 )
+from .logging_config import get_logger, log_model_call, log_audio_validation, get_current_request_id
+
+logger = get_logger("ASR")
 
 # ---------------------------------------------------------------------------
 # Accent/vocabulary seeding prompts for Whisper
@@ -43,7 +46,7 @@ from .config import (
 _ACCENT_PROMPTS: dict[str, str] = {
     "te": (
         "Telugu Telangana Andhra Pradesh Hyderabad. "
-        "అవునా, కాదు, ఖుషీ, జరూర్, meeting కి రా, deadline miss అయింది, "
+        "అవునా, కాదు, ఖుషీ, జనూర్, meeting కి రా, deadline miss అయింది, "
         "మీరు, తమరు, వస్తున్నారు, Tenglish code-mix."
     ),
     "hi": (
@@ -63,6 +66,7 @@ def transcribe_audio(
     audio_bytes: bytes,
     language_hint: Optional[str] = None,
     filename: str = "audio.webm",
+    dialect_hint: Optional[str] = None,
 ) -> dict:
     """
     Transcribe spoken audio using Groq Whisper-large-v3.
@@ -92,6 +96,8 @@ def transcribe_audio(
     ValueError  — if audio_bytes is empty or exceeds MAX_AUDIO_BYTES.
     EnvironmentError — if GROQ_API_KEY is not set.
     """
+    request_id = get_current_request_id()
+
     # --- Input validation ------------------------------------------------
     if not audio_bytes:
         raise ValueError("audio_bytes must not be empty.")
@@ -101,9 +107,16 @@ def transcribe_audio(
             f"{MAX_AUDIO_BYTES // (1024*1024)} MB limit."
         )
 
+    log_audio_validation(logger, len(audio_bytes), MAX_AUDIO_BYTES, True, request_id)
+
     # --- Build Whisper prompt hint ----------------------------------------
     lang_key = language_hint if language_hint in _ACCENT_PROMPTS else "en"
     accent_prompt = _ACCENT_PROMPTS.get(lang_key, "")
+
+    if dialect_hint:
+        dialect_label = dialect_hint.strip()
+        if dialect_label and dialect_label.lower() not in accent_prompt.lower():
+            accent_prompt = f"{accent_prompt} {dialect_label}.".strip()
 
     # Map language hint to Whisper-understood ISO code
     whisper_lang = WHISPER_LANGUAGE_HINTS.get(language_hint or "", None)
@@ -111,6 +124,15 @@ def transcribe_audio(
     # --- Call Groq -------------------------------------------------------
     client = Groq(api_key=get_groq_api_key())
     t0 = time.perf_counter()
+
+    logger.debug(
+        "ASR request | model=%s lang=%s filename=%s audio_size=%d req_id=%s",
+        WHISPER_MODEL,
+        whisper_lang or "auto",
+        filename,
+        len(audio_bytes),
+        request_id,
+    )
 
     try:
         response = client.audio.transcriptions.create(
@@ -123,9 +145,22 @@ def transcribe_audio(
         )
         duration_ms = int((time.perf_counter() - t0) * 1000)
 
+        transcript = response.text.strip()
+        detected_lang = getattr(response, "language", language_hint or "auto")
+
+        log_model_call(logger, WHISPER_MODEL, "transcribe", duration_ms, request_id, success=True)
+
+        logger.info(
+            "ASR completed | transcript_len=%d lang=%s duration=%dms req_id=%s",
+            len(transcript),
+            detected_lang,
+            duration_ms,
+            request_id,
+        )
+
         return {
-            "transcript": response.text.strip(),
-            "language": getattr(response, "language", language_hint or "auto"),
+            "transcript": transcript,
+            "language": detected_lang,
             "duration_ms": duration_ms,
             "model": WHISPER_MODEL,
             "error": None,
@@ -133,10 +168,16 @@ def transcribe_audio(
 
     except Exception as exc:  # noqa: BLE001
         duration_ms = int((time.perf_counter() - t0) * 1000)
+        error_msg = str(exc)
+
+        log_model_call(logger, WHISPER_MODEL, "transcribe", duration_ms, request_id, success=False, error=error_msg)
+
+        logger.error("ASR failed | error=%s duration=%dms req_id=%s", error_msg, duration_ms, request_id)
+
         return {
             "transcript": "",
             "language": language_hint or "auto",
             "duration_ms": duration_ms,
             "model": WHISPER_MODEL,
-            "error": str(exc),
+            "error": error_msg,
         }

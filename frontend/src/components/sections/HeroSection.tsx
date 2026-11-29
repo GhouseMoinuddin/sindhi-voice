@@ -1,46 +1,177 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import {
   HERO_PIPELINE,
   HERO_SOURCE_SPEAKER,
   HERO_TARGET_SPEAKER,
 } from "../../data/landingData";
-import { speakUtterancePreview, stopUtterancePreview } from "../../utils/speechPreview";
 import { Icon } from "../ui/Icons";
 
 const MINI_BAR_HEIGHTS = [12, 20, 28, 16, 24, 12, 28, 20, 8, 24];
 
-interface HeroSectionProps {
-  onOpenWorkspace: () => void;
+const AUDIO_BASE_URL = "/audio";
+
+interface AudioPlayerState {
+  status: "idle" | "loading" | "playing" | "paused" | "error";
+  progress: number;
+  duration: number;
 }
 
-export function HeroSection({ onOpenWorkspace }: HeroSectionProps) {
+export function HeroSection() {
   const [swapped, setSwapped] = useState(false);
-  const [playingHero, setPlayingHero] = useState(false);
-  const timerRef = useRef<number | null>(null);
+  
+  // Audio state for both languages
+  const [teState, setTeState] = useState<AudioPlayerState>({
+    status: "idle",
+    progress: 0,
+    duration: 0,
+  });
+  const [hiState, setHiState] = useState<AudioPlayerState>({
+    status: "idle",
+    progress: 0,
+    duration: 0,
+  });
 
+  const teAudioRef = useRef<HTMLAudioElement | null>(null);
+  const hiAudioRef = useRef<HTMLAudioElement | null>(null);
+  const progressIntervalRef = useRef<number | null>(null);
+
+  // Initialize audio elements
   useEffect(() => {
+    teAudioRef.current = new Audio(`${AUDIO_BASE_URL}/te-IN-MohanNeural-demo.mp3`);
+    hiAudioRef.current = new Audio(`${AUDIO_BASE_URL}/hi-IN-SwaraNeural-demo.mp3`);
+
+    const setupAudio = (audio: HTMLAudioElement, setState: React.Dispatch<React.SetStateAction<AudioPlayerState>>) => {
+      audio.preload = "metadata";
+      
+      audio.addEventListener("loadedmetadata", () => {
+        setState((prev) => ({ ...prev, duration: audio.duration }));
+      });
+
+      audio.addEventListener("timeupdate", () => {
+        setState((prev) => ({ ...prev, progress: audio.currentTime }));
+      });
+
+      audio.addEventListener("ended", () => {
+        setState((prev) => ({ ...prev, status: "idle", progress: 0 }));
+        if (progressIntervalRef.current !== null) {
+          window.clearInterval(progressIntervalRef.current);
+          progressIntervalRef.current = null;
+        }
+      });
+
+      audio.addEventListener("error", () => {
+        setState((prev) => ({ ...prev, status: "error" }));
+        if (progressIntervalRef.current !== null) {
+          window.clearInterval(progressIntervalRef.current);
+          progressIntervalRef.current = null;
+        }
+      });
+
+      audio.addEventListener("waiting", () => {
+        setState((prev) => ({ ...prev, status: "loading" }));
+      });
+
+      audio.addEventListener("playing", () => {
+        setState((prev) => ({ ...prev, status: "playing" }));
+      });
+
+      audio.addEventListener("pause", () => {
+        setState((prev) => ({ ...prev, status: "paused" }));
+      });
+
+      audio.addEventListener("canplay", () => {
+        if (audio.paused) {
+          setState((prev) => ({ ...prev, status: "idle" }));
+        }
+      });
+    };
+
+    if (teAudioRef.current) setupAudio(teAudioRef.current, setTeState);
+    if (hiAudioRef.current) setupAudio(hiAudioRef.current, setHiState);
+
     return () => {
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current);
+      [teAudioRef.current, hiAudioRef.current].forEach((audio) => {
+        if (audio) {
+          audio.pause();
+          audio.src = "";
+          audio.load();
+        }
+      });
+      if (progressIntervalRef.current !== null) {
+        window.clearInterval(progressIntervalRef.current);
       }
-      stopUtterancePreview();
     };
   }, []);
+
+  const stopAllAudio = useCallback(() => {
+    [teAudioRef.current, hiAudioRef.current].forEach((audio) => {
+      if (audio && !audio.paused) {
+        audio.pause();
+        audio.currentTime = 0;
+      }
+    });
+    setTeState((prev) => ({ ...prev, status: "idle", progress: 0 }));
+    setHiState((prev) => ({ ...prev, status: "idle", progress: 0 }));
+    if (progressIntervalRef.current !== null) {
+      window.clearInterval(progressIntervalRef.current);
+      progressIntervalRef.current = null;
+    }
+  }, []);
+
+  const togglePlayback = useCallback(
+    (lang: "te" | "hi") => {
+      const audio = lang === "te" ? teAudioRef.current : hiAudioRef.current;
+      const setState = lang === "te" ? setTeState : setHiState;
+      const otherSetState = lang === "te" ? setHiState : setTeState;
+      const otherAudio = lang === "te" ? hiAudioRef.current : teAudioRef.current;
+
+      if (!audio) return;
+
+      // Stop the other audio if playing
+      if (otherAudio && !otherAudio.paused) {
+        otherAudio.pause();
+        otherAudio.currentTime = 0;
+        otherSetState((prev) => ({ ...prev, status: "idle", progress: 0 }));
+      }
+
+      if (audio.paused || audio.ended) {
+        // Start loading/playing
+        setState((prev) => ({ ...prev, status: "loading" }));
+        
+        const playPromise = audio.play();
+        if (playPromise !== undefined) {
+          playPromise.catch(() => {
+            // Autoplay was prevented or other error
+            setState((prev) => ({ ...prev, status: "error" }));
+          });
+        }
+      } else {
+        // Pause
+        audio.pause();
+        setState((prev) => ({ ...prev, status: "paused" }));
+      }
+    },
+    []
+  );
+
+  const formatTime = (seconds: number) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = Math.floor(seconds % 60);
+    return `${mins}:${secs.toString().padStart(2, "0")}`;
+  };
 
   const leftSpeaker = swapped ? HERO_TARGET_SPEAKER : HERO_SOURCE_SPEAKER;
   const rightSpeaker = swapped ? HERO_SOURCE_SPEAKER : HERO_TARGET_SPEAKER;
 
-  const handleListenSynth = () => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-    }
-    setPlayingHero(true);
-    const locale = rightSpeaker.langTag === "hi" ? "hi-IN" : "te-IN";
-    speakUtterancePreview(rightSpeaker.utterance, locale, 1);
-    timerRef.current = window.setTimeout(() => {
-      setPlayingHero(false);
-    }, 2000);
-  };
+  // Determine which audio corresponds to which card
+  const sourceLang = leftSpeaker.langTag; // "te" or "hi"
+  const targetLang = rightSpeaker.langTag; // "hi" or "te"
+
+  const sourceState = sourceLang === "te" ? teState : hiState;
+  const targetState = targetLang === "te" ? teState : hiState;
+
+  const handleSourcePlay = () => togglePlayback(sourceLang as "te" | "hi");
+  const handleTargetPlay = () => togglePlayback(targetLang as "te" | "hi");
 
   return (
     <section
@@ -75,11 +206,7 @@ export function HeroSection({ onOpenWorkspace }: HeroSectionProps) {
         <div className="mt-10 flex flex-wrap items-center justify-center gap-4">
           <a
             className="inline-flex items-center gap-3 min-h-12 px-8 py-3.5 rounded-full bg-primary dark:bg-[#095D54] text-on-primary dark:text-[#F5F7F6] text-[14px] font-semibold tracking-[0.015em] no-underline shadow-xl shadow-primary/20 dark:shadow-[0_14px_30px_-10px_rgba(53,141,130,0.42)] hover:scale-[1.02] dark:hover:bg-[#358D82] dark:hover:text-[#010009] active:scale-[0.98] transition-all"
-            href="#conversation-workspace"
-            onClick={(event) => {
-              event.preventDefault();
-              onOpenWorkspace();
-            }}
+            href="#mode-selection"
           >
             <Icon name="mic" size={20} />
             <span>Start a Conversation</span>
@@ -129,21 +256,60 @@ export function HeroSection({ onOpenWorkspace }: HeroSectionProps) {
                 </p>
               </div>
 
-              <div className="flex items-center gap-1 min-h-9 px-2.5 py-1.5 bg-surface-container dark:bg-[#02040C] rounded-lg">
-                {MINI_BAR_HEIGHTS.map((height, index) => (
-                  <span
-                    aria-hidden="true"
-                    className="w-1 bg-primary dark:bg-[#47A094] rounded-full sv-wave-bar shrink-0"
-                    key={index}
-                    style={{
-                      height: `${height}px`,
-                      animationDelay: `${(index % 4) * 160}ms`,
-                    }}
-                  />
-                ))}
-                <span className="text-[10px] font-semibold text-primary ml-auto font-mono tracking-wide">
-                  0.42s latency
-                </span>
+              <div className="flex items-center gap-2 min-h-10 px-3 py-2 bg-surface-container dark:bg-[#02040C] rounded-lg">
+                <button
+                  className="inline-flex items-center gap-2 bg-transparent border-0 p-1 text-primary text-[12px] font-semibold cursor-pointer hover:opacity-80 transition-opacity"
+                  onClick={handleSourcePlay}
+                  type="button"
+                  aria-label={sourceState.status === "playing" ? `Pause ${leftSpeaker.languageLabel}` : `Play ${leftSpeaker.languageLabel}`}
+                  disabled={sourceState.status === "loading"}
+                >
+                  {sourceState.status === "loading" ? (
+                    <>
+                      <span className="animate-spin size-4 border-2 border-primary border-t-transparent rounded-full" aria-hidden="true" />
+                      <span className="sr-only">Loading...</span>
+                    </>
+                  ) : sourceState.status === "playing" ? (
+                    <Icon name="pause" size={18} />
+                  ) : (
+                    <Icon name="play_arrow" size={18} />
+                  )}
+                  <span className="hidden sm:inline">
+                    {sourceState.status === "loading"
+                      ? "Loading..."
+                      : sourceState.status === "playing"
+                      ? "Pause"
+                      : "Listen"}
+                  </span>
+                </button>
+                
+                {/* Waveform visualization during playback */}
+                {sourceState.status === "playing" && (
+                  <div className="flex items-center gap-1 ml-2" aria-hidden="true">
+                    {MINI_BAR_HEIGHTS.map((height, index) => (
+                      <span
+                        key={index}
+                        className="w-1 bg-primary dark:bg-[#47A094] rounded-full sv-wave-bar shrink-0"
+                        style={{
+                          height: `${height}px`,
+                          animationDelay: `${(index % 4) * 160}ms`,
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {sourceState.status === "error" && (
+                  <span className="text-[10px] text-error ml-2 font-medium" role="alert">
+                    Playback failed
+                  </span>
+                )}
+
+                <div className="text-[10px] text-on-surface-variant font-mono font-medium ml-auto">
+                  {sourceState.duration > 0
+                    ? `${formatTime(sourceState.progress)} / ${formatTime(sourceState.duration)}`
+                    : "0:00 / 0:00"}
+                </div>
               </div>
             </article>
 
@@ -152,7 +318,10 @@ export function HeroSection({ onOpenWorkspace }: HeroSectionProps) {
               <button
                 aria-label="Swap preview speaker direction"
                 className="relative size-12 rounded-full bg-primary-container dark:bg-[#095D54] text-on-primary-container dark:text-[#F5F7F6] hover:bg-primary dark:hover:bg-[#358D82] hover:text-on-primary dark:hover:text-[#010009] flex items-center justify-center border-0 dark:border dark:border-[#47A094]/35 cursor-pointer shadow-lg shadow-primary/25 dark:shadow-[0_10px_28px_-6px_rgba(53,141,130,0.45)] hover:scale-105 active:scale-95 transition-all"
-                onClick={() => setSwapped((prev) => !prev)}
+                onClick={() => {
+                  setSwapped((prev) => !prev);
+                  stopAllAudio();
+                }}
                 type="button"
               >
                 <Icon name="sync_alt" size={22} />
@@ -199,18 +368,60 @@ export function HeroSection({ onOpenWorkspace }: HeroSectionProps) {
                 </p>
               </div>
 
-              <div className="flex items-center justify-between gap-3 min-h-9 px-3 py-1.5 bg-surface-container dark:bg-[#003031]/70 rounded-lg">
+              <div className="flex items-center gap-2 min-h-10 px-3 py-2 bg-surface-container dark:bg-[#003031]/70 rounded-lg">
                 <button
-                  className="inline-flex items-center gap-2 bg-transparent border-0 p-0.5 text-primary text-[12px] font-semibold cursor-pointer hover:opacity-80 transition-opacity"
-                  onClick={handleListenSynth}
+                  className="inline-flex items-center gap-2 bg-transparent border-0 p-1 text-primary text-[12px] font-semibold cursor-pointer hover:opacity-80 transition-opacity"
+                  onClick={handleTargetPlay}
                   type="button"
+                  aria-label={targetState.status === "playing" ? `Pause ${rightSpeaker.languageLabel}` : `Play ${rightSpeaker.languageLabel}`}
+                  disabled={targetState.status === "loading"}
                 >
-                  <Icon name="volume_up" size={18} />
-                  <span>{playingHero ? "Playing Synth..." : "Listen Acoustic Synth"}</span>
+                  {targetState.status === "loading" ? (
+                    <>
+                      <span className="animate-spin size-4 border-2 border-primary border-t-transparent rounded-full" aria-hidden="true" />
+                      <span className="sr-only">Loading...</span>
+                    </>
+                  ) : targetState.status === "playing" ? (
+                    <Icon name="pause" size={18} />
+                  ) : (
+                    <Icon name="play_arrow" size={18} />
+                  )}
+                  <span className="hidden sm:inline">
+                    {targetState.status === "loading"
+                      ? "Loading..."
+                      : targetState.status === "playing"
+                      ? "Pause"
+                      : "Listen"}
+                  </span>
                 </button>
-                <span className="text-[10px] text-on-surface-variant font-mono font-medium">
-                  100% Intonation Match
-                </span>
+
+                {/* Waveform visualization during playback */}
+                {targetState.status === "playing" && (
+                  <div className="flex items-center gap-1 ml-2" aria-hidden="true">
+                    {MINI_BAR_HEIGHTS.map((height, index) => (
+                      <span
+                        key={index}
+                        className="w-1 bg-primary dark:bg-[#47A094] rounded-full sv-wave-bar shrink-0"
+                        style={{
+                          height: `${height}px`,
+                          animationDelay: `${(index % 4) * 160}ms`,
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {targetState.status === "error" && (
+                  <span className="text-[10px] text-error ml-2 font-medium" role="alert">
+                    Playback failed
+                  </span>
+                )}
+
+                <div className="text-[10px] text-on-surface-variant font-mono font-medium ml-auto">
+                  {targetState.duration > 0
+                    ? `${formatTime(targetState.progress)} / ${formatTime(targetState.duration)}`
+                    : "0:00 / 0:00"}
+                </div>
               </div>
             </article>
           </div>

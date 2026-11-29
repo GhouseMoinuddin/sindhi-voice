@@ -17,7 +17,7 @@ export const NAV_ITEMS: NavItem[] = [
   { id: "how-it-works", label: "How It Works", href: "#how-it-works" },
   { id: "use-cases", label: "Use Cases", href: "#use-cases" },
   { id: "languages", label: "Languages", href: "#languages" },
-  { id: "workspace", label: "Workspace", href: "#conversation-workspace" },
+  { id: "workspace", label: "Workspace", href: "#mode-selection" },
 ];
 
 export const HERO_SOURCE_SPEAKER: HeroSpeaker = {
@@ -282,27 +282,27 @@ export function getLanguageMetadata(language: Language): LanguageMetadata {
 
 export const FOOTER_COLUMNS: FooterColumn[] = [
   {
-    heading: "Platform",
+    heading: "Product",
     links: [
-      { label: "Speech Synthesis", href: "#platform" },
-      { label: "Real-Time Transcription", href: "#workspace" },
-      { label: "Interactive Studio", href: "#workspace" },
+      { label: "How It Works", href: "#how-it-works" },
+      { label: "Remote Conversation", href: "#conversation-workspace" },
+      { label: "In-Person Conversation", href: "#conversation-workspace" },
+    ],
+  },
+  {
+    heading: "AI Capabilities",
+    links: [
+      { label: "Speech Recognition", href: "#how-it-works" },
+      { label: "AI Translation", href: "#how-it-works" },
+      { label: "Voice Generation", href: "#how-it-works" },
     ],
   },
   {
     heading: "Supported Languages",
     links: [
-      { label: "Sindhi (Arabic & Devanagari)", href: "#languages" },
-      { label: "Hindi & Urdu", href: "#languages" },
-      { label: "Gujarati & Punjabi", href: "#languages" },
-    ],
-  },
-  {
-    heading: "Resources",
-    links: [
-      { label: "Acoustic Models", href: "#how-it-works" },
-      { label: "Case Studies", href: "#use-cases" },
-      { label: "API Documentation", href: "#workspace" },
+      { label: "Telugu", href: "#languages" },
+      { label: "Hindi", href: "#languages" },
+      { label: "English", href: "#languages" },
     ],
   },
 ];
