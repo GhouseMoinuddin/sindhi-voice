@@ -1,0 +1,44 @@
+# Sindhi Voice ML — .gitignore
+# ==============================
+
+# --- Secrets (NEVER commit) ---
+.env
+.env.*
+!.env.example
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# --- Virtual environment ---
+.venv/
+venv/
+env/
+ENV/
+
+# --- Audio files & temp fixtures (NEVER commit) ---
+*.mp3
+*.wav
+*.webm
+*.ogg
+*.m4a
+*.flac
+last_reply.mp3
+
+# --- Test & benchmark artifacts (re-generated on each run) ---
+# sample_audio/inputs/ and sample_audio/outputs/ audio files are excluded via *.mp3 above
+
+# --- IDE & OS ---
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
