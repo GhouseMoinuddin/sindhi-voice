@@ -10,9 +10,9 @@ This prototype was built for the **Scaler × Wispr Flow "India Runs on Voice" Ha
 
 | Role | Name | GitHub | Email | Branch | Workstream |
 |------|------|--------|-------|--------|------------|
-| **Full Stack / Project Owner** | Ghouse Moinuddin | [@GhouseMoinuddin](https://github.com/GhouseMoinuddin) | — | `fullstack` | Frontend (React + TypeScript + Vite + Tailwind), Backend (FastAPI + WebSocket), API integration, room management, overall integration |
-| **ML Engineer** | Shaizeen | [@Shaizeen20](https://github.com/Shaizeen20) | — | `ml` | ML pipeline (ASR → Translation → TTS), Groq Whisper-large-v3, GPT-OSS-120B, Edge-TTS, dialect system prompts, benchmark evaluation |
-| **Deployment Engineer** | Shaik Majid Ali | [@majidali84362](https://github.com/majidali84362) | majidali84362@gmail.com | `deploy` | Docker, infrastructure, CI/CD, Nginx reverse proxy, container orchestration |
+| **Full Stack / Project Owner** | Ghouse Moinuddin | [@GhouseMoinuddin](https://github.com/GhouseMoinuddin) | ghousemoinuddin118@gmail.com | `fullstack` | Frontend (React + TypeScript + Vite + Tailwind), Backend (FastAPI + WebSocket), API integration, room management, overall integration |
+| **ML Engineer** | Shaizeen | [@Shaizeen20](https://github.com/Shaizeen20) | sshaizeen206@gmail.com | `ml` | ML pipeline (ASR → Translation → TTS), Groq Whisper-large-v3, GPT-OSS-120B, Edge-TTS, dialect system prompts, benchmark evaluation |
+| **Deployment Engineer** | Shaik Majid Ali | [@majidali84362](https://github.com/majidali84362) | shaikmajidalii@gmail.com | `deploy` | Docker, infrastructure, CI/CD, Nginx reverse proxy, container orchestration |
 
 ---
 
