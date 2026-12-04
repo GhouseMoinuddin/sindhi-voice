@@ -1,6 +1,9 @@
 # sindhi-voice
 India's Real-Time Voice Translation Bridge
 
+## AWS Link
+https://51-21-201-145.sslip.io/
+
 ## Run with Docker
     docker compose up --build
 
